@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="sprockets" width="22" height="35" patternUnits="userSpaceOnUse">
+      <rect x="4" y="7" width="13" height="17" rx="3" fill="#bdab86"/>
+      <path d="M5 26h11" stroke="#594b39"/>
+    </pattern>
+    <linearGradient id="negative">
+      <stop stop-color="#181518"/><stop offset=".5" stop-color="#2b2427"/><stop offset="1" stop-color="#181518"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#negative)" d="M0 0h360v640H0z"/>
+  <path fill="url(#sprockets)" d="M2 0h22v640H2zM336 0h22v640h-22z"/>
+  <path d="M27 0v640m306-640v640" stroke="#aa8051" stroke-width="2"/>
+  <path d="M33 16h294M33 623h294" stroke="#6b5142" stroke-dasharray="6 5"/>
+</svg>

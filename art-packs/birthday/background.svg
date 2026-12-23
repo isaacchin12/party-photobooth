@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="5" cy="5" r="1.6" fill="#b34a76"/>
+    </pattern>
+    <linearGradient id="icing" x2="0" y2="1">
+      <stop stop-color="#ffdeea"/><stop offset="1" stop-color="#ffd1bb"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#icing)" d="M0 0h360v640H0z"/>
+  <path fill="url(#dots)" opacity=".43" d="M0 0h360v640H0z"/>
+  <rect x="28" y="13" width="304" height="614" rx="48" fill="#ffe7ef" stroke="#e37c9e" stroke-width="2"/>
+  <rect x="36" y="21" width="288" height="598" rx="42" fill="none" stroke="#ed9db8" stroke-dasharray="2 4"/>
+  <path d="M0 463q30 32 0 70m360-379q-30-32 0-70" fill="none" stroke="#e65e84" stroke-width="6"/>
+</svg>

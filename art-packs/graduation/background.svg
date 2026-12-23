@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="lines" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <path d="M0 0v14" stroke="#b38b52" stroke-width="2"/>
+    </pattern>
+    <linearGradient id="midnight" x2="0" y2="1">
+      <stop stop-color="#202c47"/><stop offset=".55" stop-color="#141d33"/><stop offset="1" stop-color="#202c47"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#midnight)" d="M0 0h360v640H0z"/>
+  <path fill="url(#lines)" opacity=".4" d="M0 0h20v640H0zm340 0h20v640h-20z"/>
+  <path d="M25 18h310v604H25z" fill="none" stroke="#c9a76b" stroke-width="2"/>
+  <path d="M31 24h298v592H31z" fill="none" stroke="#7c6a52"/>
+  <path d="M89 38h36m110 0h36M74 601h36m140 0h36" stroke="#a88655"/>
+</svg>

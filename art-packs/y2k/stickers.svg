@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <linearGradient id="chrome" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".47" stop-color="#b49bcf"/><stop offset=".51" stop-color="#7a619e"/><stop offset="1" stop-color="#efd8ff"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#chrome)" stroke="#694a93" stroke-width="1.5" stroke-linejoin="round">
+    <path d="M42 96q3 18 19 22-17 3-20 21-4-18-20-22 17-4 21-21z"/>
+    <path d="M319 485q3 18 19 22-17 3-20 21-4-18-20-22 17-4 21-21z"/>
+    <path d="M180 620q-25-12-25-24 0-12 12-12 9 0 13 8 4-8 13-8 12 0 12 12 0 12-25 24z"/>
+  </g>
+  <ellipse cx="180" cy="601" rx="39" ry="7" transform="rotate(-15 180 601)" fill="none" stroke="#7656a1" stroke-width="2"/>
+  <path d="M35 301q2 9 11 11-9 2-11 11-2-9-11-11 9-2 11-11zm287 24q2 9 11 11-9 2-11 11-2-9-11-11 9-2 11-11z" fill="#fff" stroke="#9f84bd"/>
+</svg>

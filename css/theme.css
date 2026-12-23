@@ -1,0 +1,137 @@
+@font-face {
+  font-family: Figtree;
+  src: url('../vendor/fonts/figtree.woff2') format('woff2');
+  font-weight: 300 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #f5f5f3;
+  --surface: #fff;
+  --fg: #151619;
+  --muted: #575962;
+  --control-border: #78787e;
+  --danger: #a42b26;
+  --accent: #ff2e93;
+  --paper-edge: 5px solid white;
+  --paper-shadow: 0 6px 16px -8px rgb(0 0 0 / 0.55);
+  --radius-sm: 10px;
+  --radius-md: 12px;
+  --vh: 100vh;
+}
+
+:root[data-theme="dark"],
+.result:not(.public-result) {
+  color-scheme: dark;
+  --bg: #151619;
+  --surface: #232428;
+  --fg: #f9f8f5;
+  --muted: #c1c1c6;
+  --control-border: #85858b;
+  --danger: #ff9a91;
+}
+
+:root,
+.result:not(.public-result) {
+  --action-bg: var(--fg);
+  --action-ink: var(--bg);
+  --line: color-mix(in srgb, var(--fg) 16%, var(--surface));
+  --raised: color-mix(in srgb, var(--fg) 7%, var(--surface));
+}
+
+@supports (height: 100dvh) {
+  :root { --vh: 100dvh; }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body, h1, h2, h3, p, figure { margin: 0; }
+
+body {
+  background: var(--page-bg, var(--bg));
+  background-size: cover;
+  background-position: center;
+  color: var(--fg);
+  font: 450 1rem/1.4 Figtree, system-ui, sans-serif;
+}
+
+h1, h2, h3 { font-weight: 750; line-height: 1.1; }
+a { color: inherit; text-underline-offset: 0.2em; }
+
+button, .button, .touch-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 44px;
+  min-height: 48px;
+  padding: 6px 16px;
+  font: inherit;
+  font-weight: 650;
+  text-align: center;
+}
+
+button, .button {
+  border: 1px solid var(--action-bg);
+  border-radius: var(--radius-sm);
+  background: var(--action-bg);
+  color: var(--action-ink);
+  cursor: pointer;
+  text-decoration: none;
+  transition: filter 120ms ease, background-color 120ms ease;
+}
+
+button.ghost, .button.ghost {
+  border-color: var(--control-border);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.touch-link { min-height: 44px; padding-inline: 0; }
+
+button:disabled {
+  background: var(--raised);
+  border-color: var(--line);
+  color: var(--muted);
+  cursor: default;
+}
+
+@media (hover: hover) {
+  button:hover:not(:disabled), .button:hover { filter: brightness(0.92); }
+}
+
+button:active:not(:disabled), .button:active { filter: brightness(0.82); }
+
+input, select { font: inherit; }
+input[type="text"], input[type="password"], input[type="date"], select {
+  min-width: 0;
+  min-height: 48px;
+  padding: 8px 12px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  background: var(--bg);
+}
+
+:where(button, a, input, select, [tabindex], label):focus-visible {
+  outline: 2px solid var(--fg);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--bg);
+}
+
+dialog {
+  margin: auto;
+  max-height: calc(var(--vh) - 32px);
+  padding: 24px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--fg);
+}
+
+dialog::backdrop { background: rgb(0 0 0 / 0.72); }
+
+@media (prefers-reduced-motion: reduce) {
+  button, .button { transition: none; }
+}

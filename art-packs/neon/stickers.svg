@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <path id="tube" d="M40 99l-16 22h12l-3 19 17-25H38zm282 392-16 21h12l-3 19 17-25h-12zm-159 113h9l6-12 6 22 6-10h12"/>
+  </defs>
+  <use href="#tube" fill="none" stroke="#50e3d4" stroke-width="9" stroke-linejoin="round" opacity=".24"/>
+  <use href="#tube" fill="none" stroke="#a4fff3" stroke-width="2.5" stroke-linejoin="round"/>
+  <path fill="none" stroke="#f299ff" stroke-width="2" d="M47 288v16m-8-8h16m258 51v16m-8-8h16"/>
+</svg>
