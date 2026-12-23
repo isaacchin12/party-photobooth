@@ -51,3 +51,5 @@ body { min-height: var(--vh); }
   .save-actions { gap: 8px; }
   .save-actions button { flex: 1 1 120px; }
 }
+
+.guest-footer { display: grid; margin-top: 8px; border-radius: var(--radius-md); background: var(--surface); }

@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy policy | Party photobooth</title>
+<script>
+  // The booth remembers its theme; anyone else gets their device's.
+  try { var theme = localStorage.getItem('booth-theme'); } catch (_) {}
+  document.documentElement.dataset.theme = theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+</script>
+<link rel="stylesheet" href="css/theme.css">
+<link rel="stylesheet" href="css/account.css">
+</head>
+<body>
+<main class="policy">
+  <a class="touch-link" href="./" onclick="if (document.referrer.startsWith(location.origin + '/')) this.href = document.referrer;">← Back</a>
+  <header>
+    <h1>Privacy policy</h1>
+    <p class="dim">Last updated: 24 December 2026</p>
+  </header>
+
+  <section>
+    <h2>Who runs this</h2>
+    <p>Isaac Chin runs the event booth at <a href="https://party-photobooth-production.up.railway.app">party-photobooth-production.up.railway.app</a> and the on-device booth at <a href="https://isaacchin12.github.io/party-photobooth/">isaacchin12.github.io/party-photobooth</a>. This policy covers those two.</p>
+    <p>If someone else runs their own copy of this photobooth, they are responsible for their own privacy policy.</p>
+  </section>
+
+  <section>
+    <h2>Questions and deletion</h2>
+    <p>To ask a question or ask for something to be deleted, email <a href="mailto:isaacchin12@gmail.com">isaacchin12@gmail.com</a>.</p>
+    <p>So the record can be found, organisers should include the email address of their Google account. Guests should include the event and roughly when their photos were taken.</p>
+  </section>
+
+  <section>
+    <h2>Google sign-in for organisers</h2>
+    <p>Guests do not need to sign in. If you sign in with Google to organise events, the app asks Google for the <code>openid</code> and <code>email</code> permissions.</p>
+    <p>The server stores a one-way hash of your Google account ID, your email address and your events (name, date, theme, colours and artwork choice). It uses them to recognise you when you come back, to show which account is signed in and to show you your own events. It does not store your Google password or access token.</p>
+    <p>Your Google account data is not sold, used for ads or shared. It is kept until you ask for it to be deleted.</p>
+  </section>
+
+  <section>
+    <h2>Photos on the event booth</h2>
+    <p>For each session the server stores the photo strip, a small preview of it, the GIF replay if there is one and, at some resolution settings, a larger print copy. It also stores a session ID, the time and the codes the booth uses to upload.</p>
+    <ul>
+      <li>Anyone with a session's guest link can view and save its strip and GIF. No sign-in is needed.</li>
+      <li>The gallery and photo wall of the server operator's current event are open to anyone who visits the booth website.</li>
+      <li>The gallery and photo wall of a Google organiser's event need that event's booth sign-in.</li>
+      <li>An event's organiser can view and download its photos, including print copies. The person running the server can access all files stored on it.</li>
+    </ul>
+    <p>Photos are deleted automatically 30 days after their last upload. The server's operator can change that period or turn deletion off. Your photo page shows the deletion date. If it shows none, the photos are not deleted automatically.</p>
+    <p>The booth device also keeps photos in its browser until they finish uploading. Files that fail to upload can stay there.</p>
+  </section>
+
+  <section>
+    <h2>Photos on the on-device booth</h2>
+    <p>Photos are not uploaded. They stay in that browser unless you save or share them. The browser keeps the 30 most recent sessions, plus any artwork the host adds. The host can remove them, and so can clearing the site's browser data.</p>
+  </section>
+
+  <section>
+    <h2>Camera</h2>
+    <p>The booth uses the camera to take photos and record the GIF. It does not use the microphone.</p>
+  </section>
+
+  <section>
+    <h2>Cookies and browser storage</h2>
+    <p>The event booth sets cookies only for sign-in:</p>
+    <ul>
+      <li><code>booth_admin</code> keeps an organiser signed in, for 12 hours unless the operator changes it.</li>
+      <li><code>booth_oauth</code> protects the Google sign-in step, for up to 10 minutes.</li>
+      <li><code>booth_writer</code> lets a booth device upload, for 7 days. On a Google organiser's booth the cookie stays for up to 400 days so the server can tell that the booth has signed out.</li>
+    </ul>
+    <p>Browser storage remembers the theme and strip style, and holds the photos described above. The on-device booth also stores the host's settings and a salted hash of the host passcode.</p>
+    <p>The photobooth has no analytics and no ad trackers.</p>
+  </section>
+
+  <section>
+    <h2>Hosting</h2>
+    <p>Railway hosts the event booth and its stored data. GitHub Pages hosts the on-device booth. Both hosts may keep ordinary server logs, such as IP addresses and the pages requested. The event server also holds IP addresses in memory to limit repeated requests.</p>
+  </section>
+</main>
+</body>
+</html>

@@ -24,6 +24,21 @@ h1 { font-size: clamp(1.75rem, 3vw, 2.25rem); letter-spacing: -0.025em; }
 .token-field { display: grid; gap: 6px; margin-top: 4px; }
 .token-field label { font-weight: 650; }
 
+.policy {
+  display: grid;
+  gap: 24px;
+  max-width: 680px;
+  margin-inline: auto;
+  padding: clamp(16px, 4vw, 28px);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.policy > .touch-link { justify-self: start; }
+.policy section { display: grid; gap: 8px; }
+.policy h2 { font-size: 1.2rem; }
+.policy ul { display: grid; gap: 4px; margin: 0; padding-left: 20px; }
+
 .admin { max-width: 1060px; margin-inline: auto; }
 .admin header, .session-summary, .event-setup, .admin table, .empty {
   padding: 16px 20px;

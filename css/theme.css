@@ -89,6 +89,7 @@ button.ghost, .button.ghost {
 }
 
 .touch-link { min-height: 44px; padding-inline: 0; }
+.privacy-link { justify-self: center; color: var(--muted); font-size: 0.875rem; font-weight: 450; }
 
 button:disabled {
   background: var(--raised);
