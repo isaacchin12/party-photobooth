@@ -313,6 +313,7 @@ function guestPageHtml(id, status, current, deleteAt = null) {
     ${media('gif', status.gifUrl, 'GIF replay')}
   </div>
   </div>
+  <footer class="guest-footer"><a class="touch-link privacy-link" href="/privacy.html">Privacy policy</a></footer>
 </main>
 </body></html>`;
 }
@@ -975,6 +976,7 @@ function loginPageHtml(error, booth, googleError = false) {
     </div>
     <button class="account-primary" type="submit">Sign in</button>
   </form>` : ''}
+  <a class="touch-link privacy-link" href="/privacy.html">Privacy policy</a>
 </main>
 </body>
 </html>`;

@@ -118,7 +118,7 @@ The admin token remains the server operator's sign-in. The operator can manage t
 Google sign-in is free. Creating the client doesn't deploy anything.
 
 1. Open the [Google Cloud console](https://console.cloud.google.com/) and create or choose a project.
-2. Open **Google Auth Platform**. Under **Branding**, enter the app name and support email. Under **Audience**, choose **External**, then **Publish app** so any Google account can sign in, not only listed test users. The booth asks only for the `openid` and `email` scopes.
+2. Open **Google Auth Platform**. Under **Branding**, enter the app name, support email, your server's address as the homepage and `<BASE_URL>/privacy.html` as the privacy policy. Under **Audience**, choose **External**, then **Publish app** so any Google account can sign in, not only listed test users. The booth asks only for the `openid` and `email` scopes.
 3. Under **Clients**, choose **Create client**, then **Web application**. For each server's `BASE_URL`, add the matching callback to **Authorized redirect URIs**. Use the full callback address with no trailing slash.
    - `http://localhost:8000/auth/google/callback` for a local server on the default port
    - `https://<your-app>.up.railway.app/auth/google/callback` for Railway
@@ -310,6 +310,8 @@ The Gallery tab lists saved photo strips for the event the booth is showing, inc
 
 Bulk downloads require [organiser access](#getting-all-the-photos-afterwards).
 
+The [privacy policy page](public/privacy.html) describes the author's own deployments. If you run your own copy, replace its operator details and contact address.
+
 Gallery uses `GET /api/gallery`, which returns an uncapped, newest-first `items` list and the configured `retentionDays`. `GET /api/gallery/:id/thumbnail` falls back to the full strip when there is no thumbnail. Opening Gallery releases the camera, and returning to Booth restores it. Finish capture and close the result before switching tabs.
 
 ## Project structure
@@ -325,13 +327,14 @@ party-photobooth/
 ├── public/                 # Static booth app (only directory needed for static hosting)
 │   ├── index.html          # Free on-device public booth (plain static files, no server needed)
 │   ├── party.html          # Party-mode booth served at / by server.js (QR handoff + gallery)
+│   ├── privacy.html        # Privacy policy for the author's deployments
 │   ├── art-packs/          # Shared SVG backgrounds and sticker overlays
 │   ├── css/
 │   │   ├── theme.css       # Shared fonts, colours and controls
 │   │   ├── booth.css       # Booth, capture, results and Gallery
 │   │   ├── public.css      # On-device host customisation dialog
 │   │   ├── guest.css       # Party-mode guest download page
-│   │   └── account.css     # Booth sign-in, organiser sign-in and admin
+│   │   └── account.css     # Sign-in, admin and privacy policy pages
 │   ├── js/                 # Plain <script> files, no bundler, loaded in order:
 │   │   ├── state.js        #   shared state object and DOM refs
 │   │   ├── art-packs.js    #   shared pack catalogue

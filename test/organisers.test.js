@@ -541,3 +541,15 @@ test('organisers can create more than twenty events and see quota warnings', asy
   assert.equal((await createSession(bobDevice, bobEvent.slug)).status, 200);
   assert.match(await adminPage(bob), /You’ve reached your limit/);
 });
+
+test('the privacy policy is public and the homepage and sign-in pages link to it', async () => {
+  await start('privacy');
+  const policy = await fetch(`${origin}/privacy.html`);
+  assert.equal(policy.status, 200);
+  assert.match(await policy.text(), /<h1>Privacy policy<\/h1>/);
+  for (const page of ['/', '/admin/login', '/booth/login']) {
+    const html = await (await fetch(`${origin}${page}`)).text();
+    const href = html.match(/href="([^"]*privacy\.html)"/)?.[1];
+    assert.equal(new URL(href ?? '', `${origin}${page}`).href, `${origin}/privacy.html`, page);
+  }
+});

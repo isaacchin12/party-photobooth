@@ -499,6 +499,7 @@
   const artUrls = { bg: null, fg: null, logo: null };
   let editingArt = false;
   let activeSession = null; // { id, stamp, prefix, stripBlob, stripFile, gifBlob, gifFile }
+  let pendingSaves = 0;
   let savedThumbUrls = [];
   let confirmResetPending = false;
   let confirmClearPending = false;
@@ -1583,6 +1584,7 @@
       scheduleAutoReset(RESULT_RESET_S);
 
       // Persist locally for the host's "Saved on this device" list (best effort).
+      pendingSaves++;
       const saved = store.saveSession({
         id: session.id,
         createdAt: session.createdAt,
@@ -1594,7 +1596,10 @@
       });
 
       void gifPromise.then((gifBlob) => {
-        if (gifBlob) void saved.then(() => store.updateSessionGif(session.id, gifBlob));
+        void saved.then(() => gifBlob && store.updateSessionGif(session.id, gifBlob)).finally(() => {
+          pendingSaves--;
+          refreshPrivacyLink();
+        });
         if (state.sessionToken !== token || activeSession !== session) return;
         if (gifBlob) {
           session.gifBlob = gifBlob;
@@ -1744,6 +1749,17 @@
       e.returnValue = '';
     }
   });
+
+  // ============ Privacy link ============
+  const privacyLink = document.querySelector('.privacy-link');
+  const refreshCaptureControls = window.refreshStartBtn;
+  function refreshPrivacyLink() {
+    privacyLink.hidden = Boolean(state.photos.length || replayEncoding || replayQueue.length || pendingSaves || store.memoryOnlyCount());
+  }
+  window.refreshStartBtn = () => {
+    refreshCaptureControls();
+    refreshPrivacyLink();
+  };
 
   // ============ Boot ============
   async function initPublicMode() {

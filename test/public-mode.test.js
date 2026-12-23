@@ -428,6 +428,29 @@ test('party booth Gallery and Wall polling offer sign-in without navigating', as
   }
 });
 
+test('the party booth shows the Privacy link only to a signed-out visitor', async () => {
+  const handoff = await fs.readFile(new URL('../public/js/handoff.js', import.meta.url), 'utf8');
+  for (const [status, signedOut] of [[200, false], [401, true], [503, true], [502, false], [undefined, false]]) {
+    const elements = new Map();
+    const byKey = (key) => elements.get(key) || elements.set(key, fakeElement()).get(key);
+    const context = vm.createContext({
+      document: { getElementById: byKey, querySelector: byKey, addEventListener() {} },
+      window: { addEventListener() {} }, navigator: {},
+      EVENT: { slug: 'example' }, state: {}, handoffSection: fakeElement(),
+      BoothDelivery: {
+        Outbox: class { init() {} },
+        transport: { json: async () => { if (status !== 200) throw Object.assign(new Error('failed'), { status }); } },
+        pendingPrint: () => false,
+      },
+    });
+    vm.runInContext(handoff, context);
+    vm.runInContext('renderDeliveryQueue = () => {}', context);
+    await context.initDelivery();
+    await new Promise(setImmediate);
+    assert.equal(!byKey('.privacy-link').hidden, signedOut, `session check ${status}`);
+  }
+});
+
 async function openBooth(share, local = new Map(), indexedDB) {
   const elements = new Map();
   const byKey = (key) => elements.get(key) || elements.set(key, fakeElement()).get(key);
@@ -470,6 +493,7 @@ async function openBooth(share, local = new Map(), indexedDB) {
     applyEvent(cfg) { event = cfg; context.EVENT = cfg; }, sessionStyle: () => null, stopFrameRecording() {}, refreshStylePicker() {},
     refreshStartBtn() {}, isCameraLive: () => false, initCameraLifecycle() {}, startCamera() {},
     preloadGifWorker() {}, photoRects: () => [],
+    replayQueue: [], replayEncoding: false,
   });
   context.window = context;
   vm.runInContext(stripSource, context);
@@ -480,6 +504,7 @@ async function openBooth(share, local = new Map(), indexedDB) {
   await new Promise(setImmediate);
 
   return {
+    context,
     el: byKey,
     starts: () => starts,
     event: () => event,
@@ -750,5 +775,23 @@ test('host passcode protects saved sessions across close and reload', async () =
     const saved = JSON.parse(local.get(configKey));
     assert.equal(saved.gifQuality, 'high');
     assert.equal(Object.hasOwn(saved, 'hideCustomise'), false);
+  }
+});
+
+test('the Privacy link is hidden while leaving would lose a replay or an unsaved session', async () => {
+  for (const full of [false, true]) {
+    const idb = fakeIndexedDB();
+    const booth = await openBooth(undefined, new Map(), idb);
+    booth.el('hostPasscode').value = booth.el('hostPasscodeConfirm').value = 'fixture-pin';
+    await booth.el('hostAuthForm').dispatch('submit');
+    idb.full = full;
+    await booth.finish(false);
+    booth.context.refreshStartBtn();
+    assert.equal(booth.el('.privacy-link').hidden, true);
+    await new Promise(setImmediate);
+    assert.equal(booth.el('.privacy-link').hidden, full);
+    booth.context.replayEncoding = true;
+    booth.context.refreshStartBtn();
+    assert.equal(booth.el('.privacy-link').hidden, true);
   }
 });

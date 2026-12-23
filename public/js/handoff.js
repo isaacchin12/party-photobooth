@@ -19,7 +19,10 @@ async function initDelivery() {
   });
   deliveryQueueBtn.addEventListener('click', () => { deliveryQueueDialog.showModal(); renderDeliveryQueue(); });
   document.getElementById('deliveryQueueClose').addEventListener('click', () => deliveryQueueDialog.close());
-  void BoothDelivery.transport.json('/api/session', 'GET', undefined, EVENT.slug).catch((err) => {
+  void BoothDelivery.transport.json('/api/session', 'GET', undefined, EVENT.slug).then(() => {
+    document.querySelector('.privacy-link').hidden = true;
+  }, (err) => {
+    document.querySelector('.privacy-link').hidden = err.status !== 401 && err.status !== 503;
     if (err.status === 401) showBoothSignIn();
   });
   await deliveryOutbox.init();
