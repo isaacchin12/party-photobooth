@@ -1,0 +1,53 @@
+body { min-height: var(--vh); }
+
+.guest-wrap {
+  max-width: 960px;
+  margin: auto;
+  padding: max(12px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(28px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+}
+
+.guest-header, .delivery-heading, #photoContent {
+  background: var(--surface);
+  padding-inline: clamp(12px, 3vw, 28px);
+}
+
+.guest-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-bottom: 1px solid var(--line);
+}
+.event-name { font-weight: 750; overflow-wrap: anywhere; }
+.guest-header .touch-link { flex: none; color: var(--muted); font-size: 0.875rem; }
+
+.delivery-heading { padding-block: 16px 8px; }
+.delivery-heading h1 { font-size: clamp(1.5rem, 3.2vw, 2.5rem); letter-spacing: -0.025em; }
+#deliveryStatus:not(:empty) { margin-top: 8px; color: var(--muted); }
+.guest-wrap:has(#photoContent[hidden]) .delivery-heading {
+  padding-bottom: 16px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+#photoContent { padding-block: 8px 20px; border-radius: 0 0 var(--radius-md) var(--radius-md); }
+.save-actions, .fallback-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.save-actions button { flex: 0 1 160px; }
+.save-actions button:first-child:not(:disabled) { border-bottom: 3px solid var(--accent); }
+.save-hint, .save-status, .fallback-links { margin-top: 8px; color: var(--muted); font-size: 0.875rem; }
+.save-status:empty { display: none; }
+.guest-prints { display: grid; grid-template-columns: minmax(0, 0.72fr) minmax(0, 1fr); gap: 24px; margin-top: 16px; }
+.guest-prints:has(#gifSection[hidden]) { grid-template-columns: minmax(0, 360px); }
+.guest-media { min-width: 0; }
+.guest-media h2 { margin-bottom: 8px; font-size: 0.875rem; color: var(--muted); }
+.guest-media img { display: block; width: 100%; height: auto; }
+#stripImage { border: var(--paper-edge); box-shadow: var(--paper-shadow); }
+#gifImage { border-radius: var(--radius-md); }
+
+@media (max-width: 580px) {
+  .guest-prints { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .save-actions { gap: 8px; }
+  .save-actions button { flex: 1 1 120px; }
+}

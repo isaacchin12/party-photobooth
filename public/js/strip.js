@@ -1,0 +1,408 @@
+// ============ Strip compositing ============
+function normalizeStripResolution(value) {
+  return value === 'high' || value === 'print' ? value : 'standard';
+}
+
+function stripExportSize({ W, H }, resolution) {
+  if (resolution === 'print') {
+    const width = 600;
+    const height = 1800;
+    return { width, height, scale: Math.min(width / W, height / H) };
+  }
+  // Limit added pixels on iPad while preserving the native size of existing event artwork.
+  const scale = resolution === 'high'
+    ? Math.max(1, Math.min(4 / 3, 4096 / Math.max(W, H), Math.sqrt(4_000_000 / (W * H))))
+    : 1;
+  return { width: Math.floor(W * scale), height: Math.floor(H * scale), scale };
+}
+
+function refreshStripResolutionWarning() {
+  const warning = document.getElementById('stripResolutionWarning');
+  if (!warning) return;
+  const layout = sessionStyle()?.layout;
+  let message = '';
+  if (layout && isCameraLive() && video.videoHeight > 0) {
+    const { scale } = stripExportSize(layout, EVENT.strip?.resolution);
+    if (video.videoWidth < Math.ceil(layout.PHOTO_W * scale) || video.videoHeight < Math.ceil(layout.PHOTO_H * scale)) {
+      message = 'Camera resolution is low for this setting. Photos may look soft.';
+    }
+  }
+  if (warning.textContent !== message) warning.textContent = message;
+}
+
+// The preview and export share the selected layout's dimensions. Returns
+// { jpg, thumb, print } Blobs: jpg is the strip at the selected resolution (or
+// Standard for party guest copies in Print mode), thumb is the small wall copy,
+// and print is the full-resolution host-only JPEG, non-null only for party
+// guest copies in Print mode. The layout stays in artwork coordinates, so
+// export size doesn't move the photo windows.
+async function composeStrip({ guestCopy = false } = {}) {
+  const style = sessionStyle();
+  const { W, H } = style.layout;
+  const resolution = normalizeStripResolution(EVENT.strip?.resolution);
+  const thumbCanvas = document.createElement('canvas');
+
+  try {
+    const exportImage = await renderStrip(style, resolution);
+    const print = guestCopy && resolution === 'print' ? exportImage.jpg : null;
+    const { jpg, left, top, artworkWidth, artworkHeight } = print
+      ? await renderStrip(style, 'standard')
+      : exportImage;
+
+    // The live wall and saved sessions need only a small copy.
+    thumbCanvas.width = 240;
+    thumbCanvas.height = Math.max(1, Math.round(240 * H / W));
+    thumbCanvas.getContext('2d').drawImage(stripCanvas, left, top, artworkWidth, artworkHeight,
+      0, 0, thumbCanvas.width, thumbCanvas.height);
+    const thumb = await new Promise(resolve => thumbCanvas.toBlob(resolve, 'image/jpeg', 0.8));
+    return { jpg, thumb, print };
+  } finally {
+    // Shrink the backing stores as soon as the blobs are ready, including on failure.
+    stripCanvas.width = stripCanvas.height = 1;
+    thumbCanvas.width = thumbCanvas.height = 1;
+  }
+}
+
+async function renderStrip(style, resolution) {
+  const { W, H } = style.layout;
+  const { width, height, scale } = stripExportSize(style.layout, resolution);
+  const isPrint = resolution === 'print';
+  const artworkWidth = isPrint ? W * scale : width;
+  const artworkHeight = isPrint ? H * scale : height;
+  const left = (width - artworkWidth) / 2;
+  const top = (height - artworkHeight) / 2;
+
+  stripCanvas.width = width;
+  stripCanvas.height = height;
+  if (isPrint) {
+    stripCtx.fillStyle = 'white';
+    stripCtx.fillRect(0, 0, width, height);
+    stripCtx.translate(left, top);
+  }
+  stripCtx.scale(scale, scale);
+  if (isPrint) {
+    stripCtx.beginPath();
+    stripCtx.rect(0, 0, W, H);
+    stripCtx.clip();
+  }
+  await drawStrip(style, scale);
+
+  const encoded = await new Promise(resolve => stripCanvas.toBlob(resolve, 'image/jpeg', 0.92));
+  if (!encoded) throw new Error('Could not encode the strip.');
+  const jpg = isPrint ? await withPrintDensity(encoded) : encoded;
+  return { jpg, left, top, artworkWidth, artworkHeight };
+}
+
+// Canvas encoders supply their own default density. Set the JPEG's JFIF
+// density to 300 dpi without decoding the image or copying its pixel data.
+async function withPrintDensity(jpg) {
+  const header = new Uint8Array(await jpg.slice(0, 20).arrayBuffer());
+  if (header[0] !== 0xff || header[1] !== 0xd8) throw new Error('Expected a JPEG strip.');
+  const density = Uint8Array.of(1, 0x01, 0x2c, 0x01, 0x2c); // dpi units, then 300 × 300
+  const jfif = Uint8Array.of(0x4a, 0x46, 0x49, 0x46, 0);
+  if (header[2] === 0xff && header[3] === 0xe0 && jfif.every((byte, i) => byte === header[6 + i])) {
+    return new Blob([jpg.slice(0, 13), density, jpg.slice(18)], { type: 'image/jpeg' });
+  }
+  const app0 = Uint8Array.of(0xff, 0xe0, 0x00, 0x10, ...jfif, 1, 1, ...density, 0, 0);
+  return new Blob([jpg.slice(0, 2), app0, jpg.slice(2)], { type: 'image/jpeg' });
+}
+
+async function drawStrip(style, scale) {
+  const L = style.layout;
+  const { W, H, PHOTO_H, PHOTO_GAP, HEADER_H, FOOTER_H } = L;
+  const accent = accentColor.value;
+  const hasBg = !!state.bgDataUrl;
+  const hasFg = !!state.fgDataUrl;
+  const useScrim = hasBg && bgScrimToggle.checked;
+  const eventText = eventStripText();
+
+  // Background: event art at cover fit, zoomed by art.bgZoom (1.0 = exact
+  // cover — see .strip-bg-layer in CSS), or plain white
+  const BG_ZOOM = style.art?.bgZoom ?? 1;
+  if (!hasBg || style.art?.paperUnderlay) {
+    stripCtx.fillStyle = style.art?.paperColor || 'white';
+    stripCtx.fillRect(0, 0, W, H);
+  }
+  if (hasBg) {
+    const bg = await loadImage(state.bgDataUrl);
+    drawZoomedCover(stripCtx, bg, 0, 0, W, H, BG_ZOOM);
+  }
+
+  if (useScrim) {
+    drawScrim(stripCtx, W, H, HEADER_H, FOOTER_H, style.art?.scrimTone);
+  }
+
+  // Frame
+  const frame = frameStyle.value;
+  if (frame === 'bold') {
+    stripCtx.strokeStyle = accent;
+    stripCtx.lineWidth = 16;
+    stripCtx.strokeRect(8, 8, W - 16, H - 16);
+  } else if (frame === 'double') {
+    stripCtx.strokeStyle = accent;
+    stripCtx.lineWidth = 4;
+    stripCtx.strokeRect(16, 16, W - 32, H - 32);
+    stripCtx.strokeRect(32, 32, W - 64, H - 64);
+  } else if (frame === 'minimal') {
+    stripCtx.strokeStyle = 'rgba(0,0,0,0.1)';
+    stripCtx.lineWidth = 2;
+    stripCtx.strokeRect(1, 1, W - 2, H - 2);
+  }
+
+  stripCtx.textAlign = 'center';
+
+  // ---- Header band ----
+  // Custom overlays carry their own title. Preset stickers leave room for text.
+  if (!hasFg || style.art?.preset) {
+    const textInHeader = eventText?.placement === 'top';
+    let hy = state.logoDataUrl ? 20 : 90;
+    if (textInHeader) hy = Math.min(hy, HEADER_H * 0.18);
+
+    if (state.logoDataUrl) {
+      const logo = await loadImage(state.logoDataUrl);
+      const maxLogoH = textInHeader ? Math.min(110, HEADER_H * 0.23) : 110;
+      const maxLogoW = W * 0.5;
+      let lw = logo.width, lh = logo.height;
+      const s = Math.min(maxLogoW / lw, maxLogoH / lh);
+      lw *= s; lh *= s;
+      stripCtx.drawImage(logo, (W - lw) / 2, hy, lw, lh);
+      hy += lh + 16;
+    }
+
+    const headerColor = L.headerTextColor || accent;
+    stripCtx.fillStyle = headerColor;
+    stripCtx.font = '700 22px "JetBrains Mono", monospace';
+    stripCtx.fillText(inputTag.value.toUpperCase(), W / 2, hy + 18);
+    hy += 38;
+
+    if (!eventText) {
+      stripCtx.font = '700 40px "Space Grotesk", sans-serif';
+      stripCtx.fillText(inputTitle.value.toUpperCase(), W / 2, hy + 32);
+      hy += 48;
+    }
+
+    stripCtx.font = '500 16px "JetBrains Mono", monospace';
+    stripCtx.fillStyle = headerColor;
+    stripCtx.globalAlpha = 0.78;
+    stripCtx.fillText(inputSubtitle.value, W / 2, hy + 14);
+    stripCtx.globalAlpha = 1;
+  }
+
+  // ---- Photo band ----
+  const rects = photoRects(L);
+  for (let i = 0; i < rects.length; i++) {
+    const img = await loadImage(state.photos[i]);
+    const r = rects[i];
+    drawCoveredImage(stripCtx, img, r.x, r.y, r.w, r.h);
+  }
+
+  // ---- Foreground overlay (drawn ON TOP of the photos) ----
+  if (hasFg) {
+    const fg = await loadImage(state.fgDataUrl);
+    stripCtx.drawImage(fg, 0, 0, W, H);
+  }
+
+  // ---- Footer text ----
+  // Sample brightness at both baselines across the center third of new art
+  // so the footer text stays legible.
+  const footerTop = HEADER_H + (PHOTO_H * L.ROWS) + (PHOTO_GAP * (L.ROWS - 1));
+  const footerColor = (hasBg || hasFg) ? (L.footerTextColor || '#ffffff') : (L.footerTextColor || accent);
+  if (hasBg || hasFg) {
+    stripCtx.shadowColor = 'rgba(0,0,0,0.35)';
+    stripCtx.shadowBlur = 10 * scale;
+  }
+
+  stripCtx.fillStyle = footerColor;
+  stripCtx.font = '600 30px "Space Grotesk", sans-serif';
+  stripCtx.fillText(inputFooter.value, W / 2, footerTop + (L.captionY ?? 210));
+
+  if (!eventText) {
+    stripCtx.font = '500 18px "JetBrains Mono", monospace';
+    stripCtx.fillStyle = footerColor;
+    stripCtx.globalAlpha = 0.85;
+    stripCtx.fillText(stripDate.textContent, W / 2, footerTop + (L.dateY ?? 260));
+    stripCtx.globalAlpha = 1;
+  }
+  stripCtx.shadowBlur = 0;
+
+  if (eventText) drawEventStripText(stripCtx, eventText, stripTextArea(L, eventText.placement, rects), W);
+}
+
+const EVENT_TEXT_PAPER = '#141318';
+
+function eventStripTextSettings() {
+  const text = EVENT?.strip?.text;
+  return text && typeof text === 'object' && !Array.isArray(text) ? text : null;
+}
+
+function eventStripText() {
+  const settings = eventStripTextSettings();
+  if (!settings || (state.fgDataUrl && !sessionStyle()?.art?.preset)) return null;
+  const name = inputTitle.value.trim().slice(0, 40);
+  const date = EVENT.strip.showDate === false ? '' : formatStripDate(inputDate.value);
+  const hashtag = typeof settings.hashtag === 'string' ? settings.hashtag.trim().slice(0, 32) : '';
+  const details = [date, hashtag].filter(Boolean).join('  ');
+  if (!name && !details) return null;
+  return {
+    name,
+    details,
+    placement: ['bottom', 'photo'].includes(settings.placement) ? settings.placement : 'top',
+    alignment: ['left', 'right'].includes(settings.alignment) ? settings.alignment : 'center',
+  };
+}
+
+function stripTextArea(L, placement, rects = photoRects(L)) {
+  if (placement === 'top' && L.HEADER_H > 0) return { x: 0, y: 0, w: L.W, h: L.HEADER_H };
+  if (placement === 'bottom' && L.FOOTER_H > 0) {
+    return { x: 0, y: L.H - L.FOOTER_H, w: L.W, h: L.FOOTER_H };
+  }
+  const last = rects.at(-1);
+  const firstInRow = rects.find((rect) => rect.y === last.y);
+  return { x: firstInRow.x, y: last.y, w: last.x + last.w - firstInRow.x, h: last.h };
+}
+
+function eventTextMetrics(text, area, outputWidth) {
+  const { w, h } = area;
+  const margin = Math.min(w * 0.045, h * 0.08);
+  const size = Math.min(outputWidth * 0.05, w * 0.08, (h - 2 * margin) / 2.7);
+  const padX = size * 0.42;
+  const padY = size * 0.2;
+  const lines = [];
+  if (text.name) lines.push({ value: text.name, font: `700 ${size}px "Space Grotesk", sans-serif`, height: size * 1.2 });
+  if (text.details) lines.push({ value: text.details, font: `500 ${size * 0.7}px "JetBrains Mono", monospace`, height: size * 0.9 });
+  const height = lines.reduce((sum, line) => sum + line.height, padY * 2);
+  return { margin, padX, padY, maxWidth: w - 2 * (margin + padX), lines, height };
+}
+
+function drawEventStripText(ctx, text, area, outputWidth) {
+  const { x, y, w, h } = area;
+  const { margin, padX, padY, maxWidth, lines, height } = eventTextMetrics(text, area, outputWidth);
+
+  ctx.save();
+  let contentWidth = 0;
+  for (const line of lines) {
+    ctx.font = line.font;
+    contentWidth = Math.max(contentWidth, Math.min(ctx.measureText(line.value).width, maxWidth));
+  }
+  const width = contentWidth + padX * 2;
+  let left = x + (w - width) / 2;
+  if (text.alignment === 'left') left = x + margin;
+  if (text.alignment === 'right') left = x + w - margin - width;
+  const top = y + h - margin - height;
+  ctx.fillStyle = EVENT_TEXT_PAPER;
+  ctx.fillRect(left, top, width, height);
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = text.alignment;
+  ctx.textBaseline = 'middle';
+  let penX = left + width / 2;
+  if (text.alignment === 'left') penX = left + padX;
+  if (text.alignment === 'right') penX = left + width - padX;
+  let penY = top + padY;
+  for (const line of lines) {
+    ctx.font = line.font;
+    ctx.fillText(line.value, penX, penY + line.height / 2, maxWidth);
+    penY += line.height;
+  }
+  ctx.restore();
+}
+
+function syncEventTextPreview(preview, layout, text, rects) {
+  let canvas = preview.querySelector('.strip-event-text');
+  const area = text && stripTextArea(layout, text.placement, rects);
+  const inHeader = text?.placement === 'top' && layout.HEADER_H > 0;
+  preview.classList.toggle('event-text-top', inHeader);
+  if (inHeader) {
+    const { margin, height } = eventTextMetrics(text, area, layout.W);
+    preview.style.setProperty('--event-text-band', `${(margin + height) / layout.W * 100}cqw`);
+    preview.style.setProperty('--event-text-logo', `${Math.min(110, layout.HEADER_H * 0.23) / layout.W * 100}cqw`);
+  } else {
+    preview.style.removeProperty('--event-text-band');
+    preview.style.removeProperty('--event-text-logo');
+  }
+  if (!text) {
+    canvas?.remove();
+    return;
+  }
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.className = 'strip-event-text';
+    canvas.setAttribute('role', 'img');
+    preview.append(canvas);
+  }
+  canvas.setAttribute('aria-label', [text.name, text.details].filter(Boolean).join(', '));
+  const scale = Math.min(1, 540 / layout.W);
+  const width = Math.round(layout.W * scale);
+  const height = Math.round(layout.H * scale);
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(width / layout.W, 0, 0, height / layout.H, 0, 0);
+  ctx.clearRect(0, 0, layout.W, layout.H);
+  drawEventStripText(ctx, text, area, layout.W);
+}
+
+document.fonts?.ready.then(() => {
+  if (STYLE && eventStripTextSettings()) syncPreview();
+});
+
+// Soft white (or dark, per `tone`) gradient behind the header/footer bands so arbitrary background
+// art doesn't fight the branding text (used for the plain-text fallback path;
+// event art normally relies on layout.footerTextColor instead).
+function drawScrim(ctx, W, H, headerH, footerH, tone = 'light') {
+  const rgb = tone === 'dark' ? '10,10,12' : '255,255,255';
+  const alpha = tone === 'dark' ? 0.72 : 0.85;
+  const g1 = ctx.createLinearGradient(0, 0, 0, headerH);
+  g1.addColorStop(0, `rgba(${rgb},${alpha})`);
+  g1.addColorStop(1, `rgba(${rgb},0)`);
+  ctx.fillStyle = g1;
+  ctx.fillRect(0, 0, W, headerH);
+
+  const g2 = ctx.createLinearGradient(0, H - footerH, 0, H);
+  g2.addColorStop(0, `rgba(${rgb},0)`);
+  g2.addColorStop(1, `rgba(${rgb},${alpha})`);
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, H - footerH, W, footerH);
+}
+
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = src;
+  });
+}
+
+function drawCoveredImage(ctx, img, x, y, w, h) {
+  const imgRatio = img.width / img.height;
+  const boxRatio = w / h;
+  let sw, sh, sx, sy;
+  if (imgRatio > boxRatio) {
+    sh = img.height;
+    sw = sh * boxRatio;
+    sx = (img.width - sw) / 2;
+    sy = 0;
+  } else {
+    sw = img.width;
+    sh = sw / boxRatio;
+    sx = 0;
+    sy = (img.height - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+}
+
+// Same as drawCoveredImage, but scaled up around the center by `zoom`
+// before cropping — a tighter "zoomed in" cover instead of an exact one.
+// Mirrors the live preview's .strip-bg-layer inset% = (zoom-1)/2*100.
+// zoom=1 is a plain exact cover (used by BG_ZOOM in composeStrip()).
+function drawZoomedCover(ctx, img, x, y, w, h, zoom) {
+  const zw = w * zoom, zh = h * zoom;
+  const ox = x - (zw - w) / 2;
+  const oy = y - (zh - h) / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  drawCoveredImage(ctx, img, ox, oy, zw, zh);
+  ctx.restore();
+}

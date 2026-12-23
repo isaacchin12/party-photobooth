@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="sprigs" width="38" height="52" patternUnits="userSpaceOnUse">
+      <path d="M12 38q14-12 12-26m-7 21q-12-1-10-13 7 1 10 13zm4-8q8 1 12-8-9-2-12 8z" fill="none" stroke="#5f845d" stroke-width="1.5"/>
+      <circle cx="25" cy="10" r="3" fill="#d67d84"/>
+    </pattern>
+  </defs>
+  <path fill="#dae4c3" d="M0 0h360v640H0z"/>
+  <path fill="url(#sprigs)" d="M0 0h360v640H0z"/>
+  <rect x="25" y="18" width="310" height="604" rx="90" fill="#eef1da" stroke="#83956a" stroke-width="2"/>
+  <rect x="31" y="24" width="298" height="592" rx="84" fill="none" stroke="#bac59b"/>
+</svg>

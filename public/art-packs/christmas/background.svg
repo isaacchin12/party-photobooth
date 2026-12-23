@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="woven" width="38" height="38" patternUnits="userSpaceOnUse">
+      <path d="M0 6h38m0 20H0M6 0v38m20 0V0" stroke="#d56465" stroke-width="5" opacity=".64"/>
+      <path d="M0 12h38m0 20H0M12 0v38m20 0V0" stroke="#faeac3" stroke-width="1" opacity=".44"/>
+    </pattern>
+  </defs>
+  <path fill="#17352d" d="M0 0h360v640H0z"/>
+  <path fill="url(#woven)" d="M0 0h360v640H0z"/>
+  <rect x="23" y="18" width="314" height="604" rx="22" fill="#153b32" stroke="#e7c792" stroke-width="2"/>
+  <rect x="29" y="24" width="302" height="592" rx="16" fill="none" stroke="#608170" stroke-dasharray="2 4"/>
+</svg>

@@ -1,0 +1,55 @@
+{
+  "slug": "example",
+  "name": "Example Event",
+  "date": "2026-01-01",
+  "accent": "#ff7a1a",
+  "theme": "dark",
+  "filenamePrefix": "example",
+
+  "page": {
+    "tag": "PLACEHOLDER EVENT",
+    "headline": ["Example", "Event."],
+    "host": "hosted by you"
+  },
+
+  "strip": {
+    "tag": "PARTY PHOTOBOOTH",
+    "title": "Example Event",
+    "subtitle": "LIVE PHOTOS · TAKE ONE HOME",
+    "caption": "smile!",
+    "frame": "minimal"
+  },
+
+  "art": {
+    "bg": "strip-bg.png",
+    "fg": "strip-fg.png",
+    "bgZoom": 1.0,
+    "scrim": false,
+    "icon": "icon.png"
+  },
+
+  "layout": {
+    "W": 1080,
+    "H": 1920,
+    "footerTextColor": "#ffffff"
+  },
+
+  "defaultStyle": "3up",
+  "styles": [
+    {
+      "id": "2up",
+      "label": "2 photos",
+      "layout": { "COUNT": 2, "COLS": 1, "SIDE_PAD": 148, "HEADER_H": 370, "PHOTO_H": 588, "PHOTO_GAP": 24, "FOOTER_H": 350, "captionY": 45, "dateY": 80 }
+    },
+    {
+      "id": "3up",
+      "label": "3 photos",
+      "layout": { "COUNT": 3, "COLS": 1, "SIDE_PAD": 270, "HEADER_H": 330, "PHOTO_H": 405, "PHOTO_GAP": 20, "FOOTER_H": 335, "captionY": 40, "dateY": 72 }
+    },
+    {
+      "id": "4up",
+      "label": "4 photos",
+      "layout": { "COUNT": 4, "COLS": 2, "SIDE_PAD": 90, "HEADER_H": 370, "PHOTO_H": 584, "PHOTO_GAP": 24, "FOOTER_H": 358, "captionY": 50, "dateY": 85 }
+    }
+  ]
+}

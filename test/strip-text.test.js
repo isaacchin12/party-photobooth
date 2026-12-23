@@ -1,0 +1,183 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import vm from 'node:vm';
+
+const scripts = await Promise.all(['photo-filters', 'strip', 'replay'].map((name) =>
+  fs.readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'),
+));
+
+const layout = {
+  W: 1000, H: 1800, HEADER_H: 250, FOOTER_H: 250,
+  PHOTO_W: 440, PHOTO_H: 633, PHOTO_GAP: 34, ROWS: 2,
+};
+const rects = [
+  { x: 43, y: 250, w: 440, h: 633 }, { x: 517, y: 250, w: 440, h: 633 },
+  { x: 43, y: 917, w: 440, h: 633 }, { x: 517, y: 917, w: 440, h: 633 },
+];
+
+function harness(text, fgDataUrl = 'foreground', preset) {
+  const draws = [];
+  const canvas = { toBlob: (callback) => callback(new Blob()) };
+  const ctx = {
+    save() {}, restore() {}, translate() {}, scale() {},
+    measureText: (value) => ({ width: value.length * 18 }),
+    fillRect(...rect) { draws.push({ rect, fill: this.fillStyle }); },
+    fillText(value, x, y, maxWidth) { draws.push({ value, x, y, maxWidth, alignment: this.textAlign }); },
+    drawImage(image, ...args) { draws.push({ image, args }); },
+    getImageData: (x, y, width, height) => ({ width, height }),
+  };
+  let frame;
+  const context = vm.createContext({
+    document: { createElement: () => ({ ...canvas, getContext: () => ctx }) },
+    EVENT: { strip: { text } },
+    inputTitle: { value: 'Maya’s 30th' },
+    inputDate: { value: '2026-12-20' },
+    formatStripDate: (value) => value === '2026-12-20' ? '20 · 12 · 2026' : '',
+    inputTag: { value: '' },
+    inputSubtitle: { value: '' },
+    inputFooter: { value: 'Take one home' },
+    stripDate: { textContent: '20 · 12 · 2026' },
+    accentColor: { value: '#111111' },
+    frameStyle: { value: 'none' },
+    photoRects: () => rects,
+    sessionStyle: () => ({ layout, art: { preset } }),
+    state: { fgDataUrl, photos: ['one', 'two', 'three', 'four'], capturedFrames: [], sessionPhotoFilter: 'none' },
+    stripCanvas: canvas,
+    stripCtx: ctx,
+    gifCanvas: canvas,
+    gifCtx: ctx,
+    gifQuality: { value: 'low' },
+    recIndicator: { classList: { add() {} } },
+    video: { videoWidth: 440, videoHeight: 633 },
+    flash: { classList: { contains: () => false } },
+    isCameraLive: () => true,
+    setInterval(fn) { frame = fn; },
+  });
+  for (const script of scripts) vm.runInContext(script, context);
+  context.loadImage = async (id) => ({ id, width: 440, height: 633 });
+  return { context, draws, canvas, captureFrame() { context.startFrameRecording(); frame(); } };
+}
+
+test('strip export paints optional event text at the chosen position', async () => {
+  const { context, draws } = harness({ hashtag: '#Mayas30th', placement: 'photo', alignment: 'right' }, null);
+  await context.composeStrip();
+  const name = draws.findIndex((draw) => draw.value === 'Maya’s 30th');
+  assert.ok(name > 0);
+  assert.equal(draws[name - 1].fill, '#141318');
+  assert.equal(draws[name].alignment, 'right');
+  assert.ok(draws[name].x > 869 && draws[name].x < 957);
+  assert.ok(draws[name].y > 917 && draws[name].y < 1550);
+  assert.equal(draws[name + 1].value, '20 · 12 · 2026  #Mayas30th');
+  assert.equal(draws.some((draw) => draw.value === '20 · 12 · 2026'), false);
+});
+
+test('a foreground layer suppresses the event text and keeps the legacy footer date', async () => {
+  const { context, draws } = harness({ hashtag: '#Mayas30th', placement: 'top' });
+  assert.equal(context.eventStripText(), null);
+  await context.composeStrip();
+  assert.equal(draws.some((draw) => draw.fill === '#141318'), false);
+  assert.equal(draws.some((draw) => draw.value === '#Mayas30th'), false);
+  assert.ok(draws.some((draw) => draw.value === '20 · 12 · 2026'));
+});
+
+test('a preset art pack foreground keeps the event text', async () => {
+  const { context, draws } = harness({ hashtag: '#Mayas30th', placement: 'top' }, 'stickers', 'birthday');
+  assert.equal(context.eventStripText().details, '20 · 12 · 2026  #Mayas30th');
+  await context.composeStrip();
+  assert.ok(draws.some((draw) => draw.fill === '#141318'));
+  assert.ok(draws.some((draw) => draw.value === '20 · 12 · 2026  #Mayas30th'));
+  assert.equal(draws.some((draw) => draw.value === '20 · 12 · 2026'), false);
+});
+
+test('each placement stays within its strip region and alignment moves the text', () => {
+  const { context } = harness({ hashtag: '#Mayas30th' });
+  for (const placement of ['top', 'bottom', 'photo']) {
+    const area = context.stripTextArea(layout, placement);
+    assert.equal(area.y, { top: 0, bottom: 1550, photo: 917 }[placement]);
+    const positions = ['left', 'center', 'right'].map((alignment) => {
+      const calls = [];
+      const ctx = {
+        save() {}, restore() {}, measureText: () => ({ width: 300 }),
+        fillRect(x, y, w, h) { calls.push({ x, y, w, h }); },
+        fillText() {},
+      };
+      context.drawEventStripText(ctx, { name: 'Maya', alignment }, area, layout.W);
+      const [plate] = calls;
+      assert.ok(plate.y >= area.y && plate.y + plate.h <= area.y + area.h);
+      assert.ok(plate.x >= area.x && plate.x + plate.w <= area.x + area.w);
+      assert.ok(plate.w > 300);
+      return plate.x;
+    });
+    assert.ok(positions[0] < positions[1] && positions[1] < positions[2]);
+  }
+});
+
+test('GIF frames stay photo-shaped and carry no event text', () => {
+  for (const placement of ['top', 'bottom', 'photo']) {
+    const { context, draws, canvas, captureFrame } = harness({ hashtag: '#Mayas30th', placement }, null);
+    captureFrame();
+    assert.equal(canvas.height, 480);
+    assert.equal(canvas.width, Math.round(480 * layout.PHOTO_W / layout.PHOTO_H));
+    assert.equal(context.state.capturedFrames[0].data.width, canvas.width);
+    assert.equal(draws.some((draw) => draw.value || draw.fill === '#141318'), false);
+  }
+});
+
+test('top placement reserves the plate band and caps the logo like the export', async () => {
+  const { context, draws } = harness({ hashtag: '#Mayas30th', placement: 'top' }, null);
+  const props = {};
+  const classes = new Set();
+  const preview = {
+    classList: { toggle: (name, on) => { if (on) classes.add(name); else classes.delete(name); } },
+    style: {
+      setProperty: (name, value) => { props[name] = value; },
+      removeProperty: (name) => { delete props[name]; },
+    },
+    querySelector: () => ({
+      width: 0, height: 0, setAttribute() {}, remove() {},
+      getContext: () => ({ setTransform() {}, clearRect() {}, save() {}, restore() {}, measureText: () => ({ width: 100 }), fillRect() {}, fillText() {} }),
+    }),
+    append() {},
+  };
+  const text = { name: 'Maya', details: '20 · 12 · 2026', alignment: 'center' };
+  context.syncEventTextPreview(preview, layout, { ...text, placement: 'bottom' }, rects);
+  assert.equal(props['--event-text-band'], undefined);
+  assert.equal(props['--event-text-logo'], undefined);
+  assert.equal(classes.has('event-text-top'), false);
+
+  const area = context.stripTextArea(layout, 'top');
+  const calls = [];
+  const ctx = {
+    save() {}, restore() {}, measureText: () => ({ width: 100 }),
+    fillRect(x, y, w, h) { calls.push({ y, h }); }, fillText() {},
+  };
+  context.drawEventStripText(ctx, text, area, layout.W);
+  const band = (area.y + area.h - calls[0].y) / layout.W * 100;
+
+  context.syncEventTextPreview(preview, layout, { ...text, placement: 'top' }, rects);
+  assert.ok(Math.abs(parseFloat(props['--event-text-band']) - band) < 1e-9);
+  assert.match(props['--event-text-band'], /cqw$/);
+  assert.ok(classes.has('event-text-top'));
+
+  context.state.logoDataUrl = 'logo';
+  context.loadImage = async (id) => ({ id, width: 100, height: 1000 });
+  await context.composeStrip();
+  const logo = draws.find((draw) => draw.image?.id === 'logo');
+  const exportedLogoHeight = logo.args[3];
+  assert.ok(exportedLogoHeight < 110);
+  assert.ok(Math.abs(parseFloat(props['--event-text-logo']) - exportedLogoHeight / layout.W * 100) < 1e-9);
+});
+
+test('without strip text settings nothing changes, and empty text draws nothing', async () => {
+  const blank = harness({ hashtag: '  ', placement: 'bottom' }, null);
+  blank.context.inputTitle.value = '';
+  blank.context.EVENT.strip.showDate = false;
+  assert.equal(blank.context.eventStripText(), null);
+
+  const legacy = harness(undefined, null);
+  await legacy.context.composeStrip();
+  assert.equal(legacy.context.eventStripText(), null);
+  assert.ok(legacy.draws.some((draw) => draw.value === 'MAYA’S 30TH'));
+  assert.ok(legacy.draws.some((draw) => draw.value === '20 · 12 · 2026'));
+});

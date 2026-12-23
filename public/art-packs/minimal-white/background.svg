@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="paper" width="11" height="8" patternUnits="userSpaceOnUse">
+      <path d="M1 3h3m4 4h2" stroke="#887a65" stroke-width=".3"/>
+    </pattern>
+  </defs>
+  <path fill="#faf8f3" d="M0 0h360v640H0z"/>
+  <path fill="url(#paper)" opacity=".46" d="M0 0h360v640H0z"/>
+  <rect x="11" y="11" width="338" height="618" rx="3" fill="none" stroke="#c9bcaa"/>
+  <rect x="15" y="15" width="330" height="610" fill="none" stroke="#ded7cb"/>
+  <path d="M26 28h38m232 0h38M26 612h38m232 0h38" stroke="#ab9680"/>
+</svg>

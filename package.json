@@ -1,0 +1,16 @@
+{
+  "name": "party-photobooth",
+  "version": "2.0.0",
+  "description": "Party photobooth with QR handoff to guest phones — one config folder per event",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

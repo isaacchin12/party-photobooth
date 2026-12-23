@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920" viewBox="0 0 360 640">
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M20 0H0v20" fill="none" stroke="#5e4a8d" stroke-width=".75"/>
+    </pattern>
+    <radialGradient id="club">
+      <stop stop-color="#211b3b"/><stop offset="1" stop-color="#0d1024"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#club)" d="M0 0h360v640H0z"/>
+  <path fill="url(#grid)" opacity=".52" d="M0 0h360v640H0z"/>
+  <rect x="13" y="13" width="334" height="614" rx="18" fill="none" stroke="#ad4cce" stroke-width="7" opacity=".3"/>
+  <rect x="13" y="13" width="334" height="614" rx="18" fill="none" stroke="#f28bfb" stroke-width="1.5"/>
+  <path d="M22 190v260m316-260v260" stroke="#67ddd7" stroke-dasharray="22 5 7 5" opacity=".7"/>
+</svg>

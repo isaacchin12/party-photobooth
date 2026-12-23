@@ -1,0 +1,42 @@
+# Output files (user-generated)
+output/
+*.gif
+*.png
+# ...except the app and each event's art, which must be tracked (and so
+# included in `railway up`). Check new files with `git check-ignore -v <path>`.
+!public/**
+!events/**
+
+# Photos downloaded off the volume after a party — keep them out of the repo
+photos/
+*-photos/
+*-photos-flat/
+photos.tar
+photos.tar.gz
+*-photos.tar
+*-photos.tar.gz
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Node (in case you add tooling later)
+node_modules/
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+
+# Environment
+.env
+.env.local
+
+# Logs
+*.log
