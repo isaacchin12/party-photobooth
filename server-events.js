@@ -9,15 +9,17 @@ export { eventConfig } from './public/js/event-config.js';
 // and validator share this list so the browser never supplies filenames.
 export const ART_CHOICES = new Map([['folder', 'Event artwork'], ['paper', 'Solid colour'], ['own', 'Your own artwork']]);
 export const GENERATED_EVENT_SLUG_RE = /^party-[a-f0-9]{24}$/;
-const fields = new Set(['action', 'current', 'name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame']);
+const fields = new Set(['action', 'current', 'name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame', 'showName']);
 const hex = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);
 
-function validSettings({ name, date, theme, accent, art, paperColor, frame }) {
+function validSettings({ name, date, theme, accent, art, paperColor, frame, showName }) {
   return typeof name === 'string' && name.trim() && name.length <= 60 && !/[\x00-\x1f\x7f]/.test(name)
     && typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && !date.startsWith('0000')
     && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date
     && ['light', 'dark'].includes(theme) && hex(accent) && hex(paperColor)
-    && ART_CHOICES.has(art) && ['minimal', 'bold', 'double', 'none'].includes(frame);
+    && ART_CHOICES.has(art) && ['minimal', 'bold', 'double', 'none'].includes(frame)
+    // Absent on events saved before the switch existed, which print the name.
+    && (showName === undefined || typeof showName === 'boolean');
 }
 
 // Set only by the artwork routes, never by the setup form.

@@ -306,7 +306,7 @@ function syncPreview() {
   stripPreview.classList.toggle('has-fg', !!state.fgDataUrl && !STYLE?.art?.preset);
 
   const eventText = eventStripText();
-  stripTitle.hidden = !!eventText;
+  stripTitle.hidden = !!eventText || !stripShowsName();
   stripDate.style.visibility = eventText ? 'hidden' : '';
   if (STYLE) syncEventTextPreview(stripPreview, STYLE.layout, eventText);
   window.onBoothPreviewSync?.();

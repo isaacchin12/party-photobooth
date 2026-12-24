@@ -1,6 +1,10 @@
 (() => {
   const form = document.getElementById('eventSetup');
-  const { name, date, theme, accent, art, paperColor, frame } = form.elements;
+  const { name, date, theme, accent, art, paperColor, frame, showName } = form.elements;
+  const showNameNote = document.getElementById('showNameNote');
+  const showNameHelp = showNameNote.textContent;
+  // The saved choice, kept while an overlay makes the switch show off.
+  let printName = showName.checked;
   const newEvent = document.getElementById('newEvent');
   const switchEvent = document.getElementById('switchEvent');
   const status = document.getElementById('setupStatus');
@@ -8,7 +12,6 @@
   const reloadAdvice = 'Reload to check the current event.';
   const styles = document.getElementById('colourStyles');
   const swatches = document.getElementById('accentChoices');
-  const root = document.documentElement;
   const hint = document.getElementById('setupHint');
   let draft;
   let locked = false;
@@ -188,8 +191,11 @@
           await Promise.all(Object.entries(artwork).map(async ([role, url]) => {
             if (url.startsWith('/admin/')) artwork[role] = await savedCopy(url);
           }));
-          const { jpg, styleId, styles: layouts } = await frame.renderStripPreview(input, previewStyle);
-          if (!stale) previewStyle = styleId;
+          const { jpg, styleId, overlayHasName, styles: layouts } = await frame.renderStripPreview(input, previewStyle);
+          if (!stale) {
+            previewStyle = styleId;
+            showNameSwitch(overlayHasName);
+          }
           URL.revokeObjectURL(previewImage.src);
           previewImage.src = URL.createObjectURL(jpg);
           previewImage.alt = `Strip preview: ${name.value.trim() || 'Event name'}, ${layouts.find((l) => l.id === styleId).label || 'one layout'}`;
@@ -205,19 +211,20 @@
     } finally { drawing = false; }
   }
 
-  function showTemplates(layouts) {
+  // Built from the event's layouts at load, so they don't wait for the preview.
+  function showTemplates() {
     const list = document.getElementById('templateButtons');
-    if (list.children.length) return;
+    const layouts = base.styles ?? [];
     const several = layouts.length > 1;
     // One background serves every layout, so offer a guide showing them together.
-    const choices = several ? [...layouts, { id: '', label: 'All layouts' }] : layouts;
+    const choices = several ? [{ id: '', label: 'all layouts' }, ...layouts] : [{ id: '' }];
     if (several) document.getElementById('templateNote').textContent = 'One background serves every layout.';
     for (const choice of choices) {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'ghost';
-      button.textContent = `Download ${!several ? 'template' : choice.id ? choice.label.toLowerCase() : 'all'}`;
-      button.addEventListener('click', () => downloadTemplate(several ? choice.id : ''));
+      button.className = choice.id ? 'ghost' : '';
+      button.textContent = several ? `Download template: ${choice.label || choice.id}` : 'Download template';
+      button.addEventListener('click', () => downloadTemplate(choice.id));
       list.append(button);
     }
   }
@@ -225,7 +232,7 @@
   async function downloadTemplate(styleId) {
     try {
       const frame = await rendererReady;
-      const url = URL.createObjectURL(await frame.renderArtworkGuide(styleId));
+      const url = URL.createObjectURL(await frame.renderArtworkGuide(previewInput(), styleId));
       const link = document.createElement('a');
       link.href = url;
       link.download = `strip-template-${styleId || 'all'}-${size.W}x${size.H}.png`;
@@ -246,17 +253,26 @@
         previewLayouts.append(button);
       }
     }
-    showTemplates(layouts);
     for (const button of previewLayouts.children) button.setAttribute('aria-pressed', String(button.value === previewStyle));
   }
 
   function formSettings() {
-    return { ...Object.fromEntries(new FormData(form)), paperColor: paperColor.value };
+    return { ...Object.fromEntries(new FormData(form)), paperColor: paperColor.value, showName: printName };
+  }
+
+  function setPrintName(value) {
+    printName = value;
+    showName.checked = value;
+  }
+
+  function showNameSwitch(overlayHasName) {
+    showName.disabled = overlayHasName;
+    showName.checked = !overlayHasName && printName;
+    showNameNote.textContent = overlayHasName
+      ? 'The overlay draws the title, so the booth doesn’t print the name.' : showNameHelp;
   }
 
   function preview() {
-    root.dataset.theme = theme.value;
-    root.style.setProperty('--accent', accent.value);
     paperColor.disabled = art.value === 'folder';
     clearStatus();
     hint.hidden = false;
@@ -269,7 +285,7 @@
     }
     for (const button of styles.children) {
       const preset = PublicBooth.PRESETS.find(p => p.id === button.value);
-      const selected = art.value !== 'folder' && theme.value === preset.theme && frame.value === preset.frame
+      const selected = art.value !== 'folder' && frame.value === preset.frame
         && paperColor.value === preset.paperColor && accent.value === preset.accent;
       button.setAttribute('aria-pressed', String(selected));
     }
@@ -277,7 +293,6 @@
   }
 
   function useStyle(preset) {
-    theme.value = preset.theme;
     accent.value = preset.accent;
     paperColor.value = preset.paperColor;
     frame.value = preset.frame;
@@ -317,13 +332,17 @@
       draft = formSettings();
       forgetChoices();
       art.value = 'paper';
+      theme.value = 'dark';
+      setPrintName(true);
       name.value = '';
       const now = new Date();
       date.value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
       useStyle(PublicBooth.PRESETS[0]);
       name.focus();
     } else {
-      for (const [key, value] of Object.entries(draft)) form.elements[key].value = value;
+      const { showName: printed, ...fields } = draft;
+      for (const [key, value] of Object.entries(fields)) form.elements[key].value = value;
+      setPrintName(printed);
       draft = null;
       forgetChoices();
       preview();
@@ -451,6 +470,8 @@
     }
   }
 
+  // Runs before the form's listener, so the redraw sees the new choice.
+  showName.addEventListener('input', () => { printName = showName.checked; });
   // File inputs have their own handler, which redraws once the image is read.
   form.addEventListener('input', (event) => { if (event.target.type !== 'file') preview(); });
   form.addEventListener('submit', (event) => {
@@ -465,6 +486,7 @@
     if (access.hidden || !confirm('Replace this event link? The old link and QR code will stop working. Devices that used them will be signed out.')) return;
     return save({ action: 'replaceLink' });
   });
+  showTemplates();
   preview();
   showArtwork();
   // A Google organiser with no events yet can only create one.

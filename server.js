@@ -1421,31 +1421,50 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
     </aside>
     <div class="setup-form">
     <form id="eventSetup" method="post" action="/admin/event" data-current="${escapeHtml(slug)}"${organiser ? ' data-organiser' : ''}>
+      <a class="touch-link template-link" href="#ownArt">Designing your own strip? Get the ${W}&nbsp;×&nbsp;${H} template</a>
       <div class="setup-fields">
         <label>Event name<input name="name" type="text" value="${name}" required maxlength="60" pattern=".*\\S.*"></label>
         <label>Date<input name="date" type="date" required max="9999-12-31" value="${escapeHtml(config.date || '')}"></label>
-        <label>Booth theme<select name="theme">
-          <option value="light">Light</option><option value="dark" ${config.theme === 'dark' ? 'selected' : ''}>Dark</option>
-        </select></label>
+        <div class="field">
+          <label for="boothTheme">Booth theme</label>
+          <select name="theme" id="boothTheme" aria-describedby="themeHelp">
+            <option value="light">Light</option><option value="dark" ${config.theme === 'dark' ? 'selected' : ''}>Dark</option>
+          </select>
+          <p class="dim" id="themeHelp">Booth screens and guest photo pages. The strip doesn’t change.</p>
+        </div>
+        <div class="name-switch">
+          <label><input name="showName" type="checkbox" role="switch" autocomplete="off" aria-describedby="showNameNote" ${config.strip?.showName === false ? '' : 'checked'}> Print event name on the strip</label>
+          <p class="dim" id="showNameNote">Off keeps the date. The booth, gallery and guest pages still show the name.</p>
+        </div>
       </div>
       <fieldset><legend>Colour style</legend><div id="colourStyles"></div></fieldset>
       <div class="setup-fields">
-        <fieldset><legend>Accent</legend><div id="accentChoices">
+        <fieldset aria-describedby="accentHelp"><legend>Accent</legend><div id="accentChoices">
           <input name="accent" type="color" aria-label="Custom accent" title="Custom accent" value="${accent}">
-        </div></fieldset>
+        </div><p class="dim" id="accentHelp">Also colours buttons on the booth and guest pages.</p></fieldset>
         <label>Strip art<select name="art">${artOptions.join('')}</select></label>
         <label>Paper colour<input name="paperColor" type="color" value="${escapeHtml(settings.paperColor || config.art?.paperColor || '#ffffff')}"></label>
       </div>
-      <fieldset class="own-art"><legend>Your own artwork</legend>
-        <p class="dim" id="artHelp">Make it ${W} × ${H} px (${ratio}). Other shapes are cropped (background) or stretched (overlay).</p>
-        <div class="art-templates">
-          <p>Design under a template in Canva or similar, hide the guide layer, then export.</p>
-          <div id="templateButtons"></div>
-          <p class="dim" id="templateNote" role="status"></p>
-        </div>
+      <fieldset class="own-art" id="ownArt"><legend>Your own artwork</legend>
+        <ol class="art-steps">
+          <li class="art-templates">
+            <h2>Download the template</h2>
+            <p>A ${W} × ${H} px (${ratio}) PNG that marks where photos and text go.</p>
+            <div id="templateButtons"></div>
+            <p class="dim" id="templateNote" role="status"></p>
+          </li>
+          <li>
+            <h2>Design over it</h2>
+            <p>Use Canva or similar. Hide the template layer, then export at the same size.</p>
+          </li>
+          <li>
+            <h2>Upload your artwork</h2>
+            <p class="dim" id="artHelp">Other shapes are cropped (background) or stretched (overlay).</p>
         ${artRow('bg', 'Background', 'behind the photos', 'image/jpeg,image/png,image/webp')}
         ${artRow('fg', 'Overlay', 'on top, optional', 'image/png,image/webp')}
         <p class="dim">An overlay replaces the printed event name, so draw your title into it. Paper colour sets whether the date prints light or dark.</p>
+          </li>
+        </ol>
       </fieldset>
       <input type="hidden" name="frame" value="${escapeHtml(settings.frame || config.strip?.frame || 'minimal')}">
       <div class="setup-actions">
@@ -1568,14 +1587,13 @@ async function handleAdminIndex(req, res, organiser) {
   // Storage leads only when it needs action; otherwise the event comes first.
   const meters = organiser ? await usageHtml(organiser) : null;
   sendHtml(res, 200, `<!DOCTYPE html>
-<html lang="en" data-theme="${shown.config.theme === 'dark' ? 'dark' : 'light'}">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Admin — ${current ? current.name : 'Your events'}</title>
 <link rel="stylesheet" href="/css/theme.css">
 <link rel="stylesheet" href="/css/account.css">
-<style>:root { --accent: ${shown.accent}; }</style>
 <script src="/js/public-mode.js" defer></script>
 <script src="/js/admin.js" defer></script>
 ${organiser ? '<script src="/vendor/qrcode.min.js" defer></script><script src="/js/event-link.js" defer></script>' : ''}

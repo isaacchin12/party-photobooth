@@ -90,7 +90,7 @@ test('the artwork template marks every place event text prints', async () => {
     context.config = structuredClone(event);
     context.config.strip.text = text;
     context.ids = ids;
-    vm.runInContext('EVENT = normalizeEvent(config); drawArtworkGuide(EVENT.styles.filter((s) => ids.includes(s.id)))', context);
+    vm.runInContext('EVENT = normalizeEvent(config); drawArtworkGuide(EVENT.styles.filter((s) => ids.includes(s.id)), EVENT.strip)', context);
     return rects.filter(({ colour }) => colour !== 'rgba(150,150,150,0.55)').map(({ r }) => r.join(' '));
   };
   const header = '60 80 960 122';
@@ -1015,6 +1015,7 @@ async function adminFixture() {
   const byId = (id) => elements.get(id) || elements.set(id, fakeElement()).get(id);
   const fields = Object.fromEntries(['name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame']
     .map((key) => [key, Object.assign(fakeElement(), { value: key === 'art' ? 'own' : '' })]));
+  fields.showName = Object.assign(fakeElement(), { checked: true });
   const input = Object.assign(fakeElement(), { files: [], value: '' });
   const remove = fakeElement();
   const note = fakeElement();
@@ -1075,8 +1076,71 @@ async function adminFixture() {
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   const edit = async () => { await form.dispatch('input', { target: {} }); await settle(); };
 
-  return { admin, context, byId, form, input, switchForm, submitButton, settle, edit, downloads, drawn, revoked };
+  return { admin, context, byId, form, fields, renderer, input, switchForm, submitButton, settle, edit, downloads, drawn, revoked };
 }
+
+const LIGHT_PRESET = { id: 'paper', theme: 'light', accent: '#123456', paperColor: '#ffffff', frame: 'minimal' };
+
+test('a colour style changes the strip settings and leaves the page and booth theme alone', async () => {
+  const { admin, context, byId, fields, settle } = await adminFixture();
+  context.PublicBooth.PRESETS.push({ ...LIGHT_PRESET, theme: 'dark' });
+  fields.theme.value = 'light';
+  const styles = byId('colourStyles');
+  styles.append = (button) => styles.children.push(button);
+  const written = [];
+  context.document.documentElement.style.setProperty = (name) => written.push(name);
+  vm.runInContext(admin, context);
+  const [button] = styles.children;
+  await button.dispatch('click');
+  await settle();
+  assert.equal(fields.accent.value, LIGHT_PRESET.accent);
+  assert.equal(fields.theme.value, 'light');
+  assert.equal(context.document.documentElement.dataset.theme, undefined);
+  assert.deepEqual(written, []);
+});
+
+test('a new event starts dark with the name printed, and Cancel restores the form', async () => {
+  const { admin, context, byId, fields, settle } = await adminFixture();
+  context.PublicBooth.PRESETS.push(LIGHT_PRESET);
+  fields.theme.value = 'light';
+  vm.runInContext(admin, context);
+  fields.showName.checked = false;
+  await fields.showName.dispatch('input');
+  await byId('newEvent').click();
+  await settle();
+  assert.equal(fields.theme.value, 'dark');
+  assert.equal(fields.showName.checked, true);
+  await byId('newEvent').click();
+  await settle();
+  assert.equal(fields.theme.value, 'light');
+  assert.equal(fields.showName.checked, false);
+});
+
+test('an overlay locks the name switch off without changing the saved choice', async () => {
+  const { admin, context, byId, form, fields, renderer, settle, edit } = await adminFixture();
+  let overlayHasName = true;
+  renderer.contentWindow.renderStripPreview = async () => ({ jpg: {}, styleId: 'a', overlayHasName, styles: [{ id: 'a' }] });
+  const posted = [];
+  const fetch = context.fetch;
+  context.fetch = async (url, options) => {
+    if (url === '/admin/event') posted.push(JSON.parse(options.body));
+    return fetch(url, options);
+  };
+  byId('showNameNote').textContent = 'help';
+  vm.runInContext(admin, context);
+  await settle();
+  assert.equal(fields.showName.disabled, true);
+  assert.equal(fields.showName.checked, false);
+  assert.match(byId('showNameNote').textContent, /overlay/);
+  await form.dispatch('submit', { preventDefault() {} });
+  await settle();
+  assert.strictEqual(posted[0].showName, true);
+  overlayHasName = false;
+  await edit();
+  assert.equal(fields.showName.disabled, false);
+  assert.equal(fields.showName.checked, true);
+  assert.equal(byId('showNameNote').textContent, 'help');
+});
 
 test('the setup preview downloads each saved image once and again only after it is replaced', async () => {
   const { admin, context, form, input, settle, edit, downloads, drawn, revoked } = await adminFixture();

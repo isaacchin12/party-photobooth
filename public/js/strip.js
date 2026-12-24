@@ -175,7 +175,7 @@ async function drawStrip(style, scale) {
     stripCtx.fillText(inputTag.value.toUpperCase(), W / 2, hy + 18, W * 0.92);
     hy += 38;
 
-    if (!eventText) {
+    if (!eventText && stripShowsName()) {
       stripCtx.font = '700 40px "Space Grotesk", sans-serif';
       stripCtx.fillText(inputTitle.value.toUpperCase(), W / 2, hy + 32, W * 0.92);
       hy += 48;
@@ -230,6 +230,10 @@ async function drawStrip(style, scale) {
 
 const EVENT_TEXT_PAPER = '#141318';
 
+function stripShowsName() {
+  return EVENT?.strip?.showName !== false;
+}
+
 function eventStripTextSettings() {
   const text = EVENT?.strip?.text;
   return text && typeof text === 'object' && !Array.isArray(text) ? text : null;
@@ -242,7 +246,7 @@ function stripTextPlacement(settings) {
 function eventStripText() {
   const settings = eventStripTextSettings();
   if (!settings || (state.fgDataUrl && !sessionStyle()?.art?.preset)) return null;
-  const name = inputTitle.value.trim().slice(0, 40);
+  const name = stripShowsName() ? inputTitle.value.trim().slice(0, 40) : '';
   const date = EVENT.strip.showDate === false ? '' : formatStripDate(inputDate.value);
   const hashtag = typeof settings.hashtag === 'string' ? settings.hashtag.trim().slice(0, 32) : '';
   const details = [date, hashtag].filter(Boolean).join('  ');

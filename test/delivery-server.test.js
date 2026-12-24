@@ -514,6 +514,38 @@ test('event setup retains the saved frame when switching strip artwork', async (
   }
 });
 
+test('the event name switch is saved, reloaded and optional for older events', async () => {
+  await restart('setup-show-name');
+  assert.equal((await saveEvent()).status, 200);
+  assert.equal((await config()).strip.showName, undefined);
+  const page = async () => (await fetch(`${origin}/admin`, { headers: adminAuth })).text();
+  assert.match(await page(), /name="showName"[^>]* checked/);
+
+  // Restarting on a file saved before the switch existed needs no migration.
+  await stop(); await start();
+  assert.equal((await config()).strip.showName, undefined);
+
+  assert.equal((await saveEvent({ showName: 'no' })).status, 400);
+  assert.equal((await saveEvent({ showName: false })).status, 200);
+  await stop(); await start();
+  const { strip, name } = await config();
+  assert.equal(strip.showName, false);
+  assert.equal(strip.title, name);
+  assert.equal(name, eventSettings.name);
+  assert.doesNotMatch(await page(), /name="showName"[^>]* checked/);
+});
+
+test('the setup page has the same look whatever the event saved', async () => {
+  await restart('setup-look');
+  for (const theme of ['dark', 'light']) {
+    assert.equal((await saveEvent({ theme, accent: '#0284c7' })).status, 200);
+    const page = await (await fetch(`${origin}/admin`, { headers: adminAuth })).text();
+    assert.match(page, /<html lang="en" data-theme="light">/);
+    assert.doesNotMatch(page, /--accent:/);
+    assert.equal((await config()).theme, theme);
+  }
+});
+
 test('renaming a base event resets its page text for any folder slug', () => {
   const base = {
     name: 'Example Event',

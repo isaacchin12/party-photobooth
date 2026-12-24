@@ -181,3 +181,31 @@ test('without strip text settings nothing changes, and empty text draws nothing'
   assert.ok(legacy.draws.some((draw) => draw.value === 'MAYA’S 30TH'));
   assert.ok(legacy.draws.some((draw) => draw.value === '20 · 12 · 2026'));
 });
+
+test('with the event name switched off, the strip keeps the date and drops only the name', async () => {
+  const classic = harness(undefined, null);
+  classic.context.EVENT.strip.showName = false;
+  await classic.context.composeStrip();
+  assert.equal(classic.draws.some((draw) => draw.value === 'MAYA’S 30TH'), false);
+  assert.ok(classic.draws.some((draw) => draw.value === '20 · 12 · 2026'));
+
+  const plate = harness({ placement: 'bottom' }, null);
+  plate.context.EVENT.strip.showName = false;
+  await plate.context.composeStrip();
+  assert.equal(plate.draws.some((draw) => draw.value === 'Maya’s 30th'), false);
+  assert.ok(plate.draws.some((draw) => draw.value === '20 · 12 · 2026'));
+});
+
+test('templates mark the event name only when it prints', async () => {
+  const guide = await fs.readFile(new URL('../public/js/artwork-guide.js', import.meta.url), 'utf8');
+  const context = vm.createContext({
+    photoRects: () => rects, stripTextPlacement: () => 'bottom', stripTextArea: () => rects[0],
+  });
+  vm.runInContext(guide, context);
+  const labels = (strip) => Array.from(context.guideTextAreas(layout, strip), (area) => area.label);
+  assert.deepEqual(labels({}), ['EVENT NAME', 'DATE']);
+  assert.deepEqual(labels({ showName: false }), ['DATE']);
+  assert.deepEqual(labels({ showName: false, tag: 'PARTY' }), ['HEADER TEXT', 'DATE']);
+  assert.deepEqual(labels({ text: {} }), ['EVENT NAME AND DATE', 'HEADER TEXT']);
+  assert.deepEqual(labels({ text: {}, showName: false }), ['DATE', 'HEADER TEXT']);
+});
