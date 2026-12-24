@@ -6,28 +6,34 @@ const GUIDE_COLOURS = ['#c2185b', '#1565c0', '#2e7d32', '#8a5a00'];
 const GUIDE_SAFE = 60; // keep anything important this far from the edges
 
 // Where strip.js prints: the header and the band under the photos, plus the
-// label area when the event uses strip.text.
-function guideTextAreas(layout) {
+// label area when the event uses strip.text. `strip` is the event's config.strip.
+function guideTextAreas(layout, strip = {}) {
   const rects = photoRects(layout);
   const footerTop = Math.max(...rects.map((r) => r.y + r.h));
   const top = footerTop + Math.min(layout.captionY ?? 210, layout.dateY ?? 260) - 34;
   const bottom = footerTop + Math.max(layout.captionY ?? 210, layout.dateY ?? 260) + 14;
   const inset = { x: GUIDE_SAFE, w: layout.W - GUIDE_SAFE * 2 };
+  const showName = strip.showName !== false;
   const header = { label: 'EVENT NAME', ...inset, y: 80, h: 122 };
-  const footer = { label: 'DATE', ...inset, y: top, h: bottom - top };
-  const settings = eventStripTextSettings();
-  if (!settings) return [header, footer];
+  const footer = { label: 'DATE', ...inset, y: top, h: bottom - top, green: true };
+  // Without the name, the header band still prints any tag or subtitle.
+  const otherHeader = { ...header, label: 'HEADER TEXT', green: true };
+  const settings = strip.text;
+  if (!settings) {
+    if (showName) return [header, footer];
+    return strip.tag || strip.subtitle ? [otherHeader, footer] : [footer];
+  }
   const placement = stripTextPlacement(settings);
   const area = stripTextArea(layout, placement, rects);
   return [
-    { label: 'EVENT NAME AND DATE', ...area, atBottom: true },
-    ...(placement === 'top' ? [] : [{ ...header, label: 'HEADER TEXT' }]),
+    { label: showName ? 'EVENT NAME AND DATE' : 'DATE', ...area, atBottom: true },
+    ...(placement === 'top' ? [] : [otherHeader]),
     ...(placement === 'bottom' ? [] : [{ ...footer, label: 'CAPTION' }]),
   ];
 }
 
 // One style marks its windows solid; several share one guide as outlines.
-function drawArtworkGuide(styles) {
+function drawArtworkGuide(styles, strip) {
   const { W, H } = styles[0].layout;
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -72,13 +78,13 @@ function drawArtworkGuide(styles) {
     if (!single) text(`— ${label}`, W * (index + 1) / (styles.length + 1), H - 100, 30, colour);
   }
 
-  const areas = styles.map(({ layout }) => guideTextAreas(layout));
-  for (const [band, { label, atBottom }] of areas[0].entries()) {
+  const areas = styles.map(({ layout }) => guideTextAreas(layout, strip));
+  for (const [band, { label, atBottom, green }] of areas[0].entries()) {
     const x = Math.min(...areas.map((a) => a[band].x));
     const w = Math.max(...areas.map((a) => a[band].x + a[band].w)) - x;
     const y = Math.min(...areas.map((a) => a[band].y));
     const h = Math.max(...areas.map((a) => a[band].y + a[band].h)) - y;
-    g.fillStyle = band ? 'rgba(60,170,90,0.35)' : 'rgba(60,110,210,0.35)';
+    g.fillStyle = green ? 'rgba(60,170,90,0.35)' : 'rgba(60,110,210,0.35)';
     g.fillRect(x, y, w, h);
     text(`${label} PRINTS HERE`, W / 2, atBottom ? y + h - 40 : y + h / 2, 26, '#111');
   }

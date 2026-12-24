@@ -9,7 +9,7 @@ function luminance(hex) {
 }
 
 export function eventConfig(base, baseSlug, settings) {
-  const { slug, name, date, theme, accent, frame, art, paperColor, artwork } = settings;
+  const { slug, name, date, theme, accent, frame, art, paperColor, artwork, showName } = settings;
   if (!name) return base;
   const config = structuredClone(base);
   Object.assign(config, { slug, name, date, theme, accent });
@@ -62,5 +62,6 @@ export function eventConfig(base, baseSlug, settings) {
     // What was uploaded is what prints: exact cover, no scrim, paper showing through.
     Object.assign(config.art, { bg: artwork?.bg, fg: artwork?.fg, bgZoom: 1, scrim: false, paperUnderlay: true });
   }
+  if (showName === false) config.strip = { ...config.strip, showName };
   return config;
 }

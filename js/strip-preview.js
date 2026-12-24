@@ -53,14 +53,17 @@ window.renderStripPreview = async (input, styleId) => {
   state.photos = Array.from({ length: layout.COUNT }, (_, i) =>
     placeholderPhoto(Math.round(layout.PHOTO_W), Math.round(layout.PHOTO_H), i + 1));
   const { jpg } = await renderStrip(style, 'standard');
-  return { jpg, styleId: style.id, styles: EVENT.styles.map((s) => ({ id: s.id, label: s.label || s.id })) };
+  // An overlay of the event's own carries the title, so the name never prints over it.
+  const overlayHasName = EVENT.styles.every((s) => s.art.fg && !s.art.preset);
+  return { jpg, styleId: style.id, overlayHasName, styles: EVENT.styles.map((s) => ({ id: s.id, label: s.label || s.id })) };
 };
 
 // One layout's guide, or with no id a guide to every layout at once.
-window.renderArtworkGuide = async (styleId) => {
+window.renderArtworkGuide = async (input, styleId) => {
   await document.fonts.load('700 40px "Space Grotesk"');
-  const styles = EVENT.styles.filter((s) => !styleId || s.id === styleId);
-  return new Promise((resolve, reject) => drawArtworkGuide(styles)
+  const event = previewEvent(input);
+  const styles = event.styles.filter((s) => !styleId || s.id === styleId);
+  return new Promise((resolve, reject) => drawArtworkGuide(styles, event.strip)
     .toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Couldn’t draw the template.'))), 'image/png'));
 };
 
