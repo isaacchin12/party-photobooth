@@ -297,7 +297,7 @@
     };
   }
 
-  async function prepareArtwork(file, kind) {
+  async function prepareArtwork(file, kind, { W = 0, H = 0 } = {}) {
     if (!file.size || file.size > MAX_ART_BYTES) {
       throw new Error('Choose an image up to 20 MB.');
     }
@@ -323,11 +323,16 @@
     const { naturalWidth: w, naturalHeight: h } = img;
     if (!w || !h || w * h > MAX_ART_PIXELS) throw new Error('Choose an image up to 32 megapixels.');
 
-    const scale = Math.min(1, MAX_ART_EDGE / Math.max(w, h));
+    const ratio = W / H || w / h;
+    const fit = kind === 'bg' ? Math.min : Math.max;
+    const cw = fit(w, h * ratio);
+    const ch = fit(h, w / ratio);
+    const scale = Math.min(1, Math.max(MAX_ART_EDGE / Math.max(cw, ch), W / cw));
+    const source = kind === 'bg' ? [(w - cw) / 2, (h - ch) / 2, cw, ch] : [0, 0, w, h];
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(w * scale));
-    canvas.height = Math.max(1, Math.round(h * scale));
-    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    canvas.width = Math.max(1, Math.round(cw * scale));
+    canvas.height = Math.max(1, Math.round(ch * scale));
+    canvas.getContext('2d').drawImage(img, ...source, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, jpeg ? 'image/jpeg' : 'image/png', 0.92));
     if (!blob) throw new Error('This image could not be prepared.');
     return blob;
@@ -486,6 +491,7 @@
     resolveStripColors,
     slugify,
     createLocalStore,
+    prepareArtwork,
     canShareFile,
     shareOrDownloadFile,
   };

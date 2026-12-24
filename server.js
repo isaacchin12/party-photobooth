@@ -19,6 +19,7 @@ import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { ART_CHOICES, GENERATED_EVENT_SLUG_RE, eventConfig, readEvents, saveEvents, updateEvents } from './server-events.js';
+import { ART_DIR, ART_FILE_RE, ART_ROLES, MAX_ART_UPLOAD_BYTES, artName, inspectArtwork } from './server-artwork.js';
 import { bearer, clientIp, cookie, passwordMatches, positiveInt, rateCounter, setCookie } from './server-access.js';
 import { googleSignIn } from './server-google.js';
 
@@ -43,24 +44,29 @@ const SESSION_ID_RE = /^[A-Za-z0-9_-]{8}$/;
 const events = new Map();
 // Google organisers by id: { id, file, registry: { email, active, events } }.
 const organisers = new Map();
-let baseConfig, party;
+let baseConfig, party, BASE_ART_FILES;
 try {
   if (!EVENT_SLUG_RE.test(BASE_SLUG)) throw new Error('slug must be lowercase letters, digits and dashes');
   if (SESSION_ID_RE.test(BASE_SLUG)) throw new Error('event slug must not be exactly 8 characters');
   baseConfig = JSON.parse(await fsp.readFile(path.join(EVENT_DIR, 'config.json'), 'utf8'));
+  BASE_ART_FILES = artFiles(baseConfig);
   party = activeParty(await readEvents(SETTINGS_FILE, BASE_SLUG));
 } catch (err) {
   console.error(`can't load event "${BASE_SLUG}" from ${EVENT_DIR}: ${err.message}`);
   process.exit(1);
 }
 
-function eventFields(slug, settings) {
-  const config = eventConfig(baseConfig, BASE_SLUG, settings);
-  const files = new Set([config.art, ...(config.styles || []).map(s => s.art)]
+// The artwork filenames a config names.
+function artFiles(config) {
+  return new Set([config.art, ...(config.styles || []).map(s => s.art)]
     .flatMap(art => Object.values(art || {}))
     .filter(v => typeof v === 'string' && /^[\w.-]+\.\w+$/.test(v)));
+}
+
+function eventFields(slug, settings) {
+  const config = eventConfig(baseConfig, BASE_SLUG, settings);
   return {
-    settings, config, files,
+    settings, config, files: artFiles(config),
     name: escapeHtml(config.name),
     prefix: String(config.filenamePrefix || slug).replace(/[^A-Za-z0-9_-]/g, ''),
     accent: /^#[0-9A-Fa-f]{6}$/.test(config.accent || '') ? config.accent : '#ff2e93',
@@ -94,10 +100,11 @@ const MAX_UPLOAD_BYTES = positiveInt('MAX_UPLOAD_BYTES', 25 * 1024 * 1024);
 const MAX_STORAGE_BYTES = positiveInt('MAX_STORAGE_BYTES', 2 * 1024 * 1024 * 1024);
 const MAX_SESSIONS = positiveInt('MAX_SESSIONS', 4096);
 const MAX_PENDING_SESSIONS = positiveInt('MAX_PENDING_SESSIONS', 128);
-const MAX_CONCURRENT_WRITES = positiveInt('MAX_CONCURRENT_WRITES', 8);
-const MAX_ORGANISER_WRITES = Math.min(2, Math.max(1, MAX_CONCURRENT_WRITES - 1));
+const MAX_CONCURRENT_WRITES = positiveInt('MAX_CONCURRENT_WRITES', 32);
+const MAX_ORGANISER_WRITES = Math.min(positiveInt('MAX_ORGANISER_WRITES', 12), Math.max(1, MAX_CONCURRENT_WRITES - 1));
 const WRITE_REQUESTS_PER_MINUTE = positiveInt('WRITE_REQUESTS_PER_MINUTE', 600);
-const IP_WRITE_REQUESTS_PER_MINUTE = positiveInt('IP_WRITE_REQUESTS_PER_MINUTE', 120);
+const IP_WRITE_REQUESTS_PER_MINUTE = positiveInt('IP_WRITE_REQUESTS_PER_MINUTE', 300);
+const IP_REJECTED_WRITES_PER_MINUTE = Math.min(120, IP_WRITE_REQUESTS_PER_MINUTE);
 const WRITE_TIMEOUT_MS = positiveInt('WRITE_TIMEOUT_MS', 300000);
 const PENDING_SESSION_MS = positiveInt('PENDING_SESSION_MS', 24 * 60 * 60 * 1000);
 const SESSION_STORAGE_BYTES = 4096; // Reserve room for the directory and two copies of its metadata.
@@ -130,7 +137,7 @@ const ORGANISER_MAX_PHOTOS = positiveInt('ORGANISER_MAX_PHOTOS', 300);
 const ORGANISER_MAX_STORAGE_BYTES = positiveInt('ORGANISER_MAX_STORAGE_BYTES', 1024 * 1024 * 1024);
 const ORGANISER_DISK_RESERVE_BYTES = positiveInt('ORGANISER_DISK_RESERVE_BYTES', 1024 * 1024 * 1024);
 const TYPICAL_SESSION_BYTES = 4 * 1024 * 1024;
-// Signs organiser booth codes and booth cookies; kept in DATA_DIR so both survive restarts.
+// Signs event links, booth codes and booth cookies; kept in DATA_DIR so they survive restarts.
 let SECRET = null;
 
 const GUEST_FILENAMES = new Set(['strip.jpg', 'replay.gif']);
@@ -258,10 +265,10 @@ async function serveStatic(req, res, urlPath) {
 
 // /event/<file> — the booth's event config and art, whitelisted by name.
 async function serveEventFile(req, res, ev, name) {
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', google ? 'no-store' : 'no-cache');
   if (name === 'config.json') return sendJson(res, 200, ev.config);
   if (!ev.files.has(name)) return notFound(res);
-  return sendFile(res, path.join(EVENT_DIR, name));
+  return sendFile(res, path.join(ART_FILE_RE.test(name) ? path.join(ev.dir, ART_DIR) : EVENT_DIR, name));
 }
 
 // ============ Guest landing page ============
@@ -279,7 +286,7 @@ function guestPageHtml(id, status, current, deleteAt = null) {
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${current.name} — Your photos</title>
-<link rel="icon" href="/event/${escapeHtml(current.config.art?.icon || 'icon.png')}">
+${google ? '' : `<link rel="icon" href="/event/${escapeHtml(current.config.art?.icon || 'icon.png')}">`}
 <link rel="stylesheet" href="/css/theme.css">
 <link rel="stylesheet" href="/css/guest.css">
 <style>:root { --accent: ${current.accent}; ${pageBackground} }</style>
@@ -289,7 +296,7 @@ function guestPageHtml(id, status, current, deleteAt = null) {
 <main class="guest-wrap">
   <header class="guest-header">
     <p class="event-name">${current.name}</p>
-    ${current.owner ? '' : '<a class="touch-link" href="/"><span aria-hidden="true">←</span> Back to booth</a>'}
+    ${google ? '' : '<a class="touch-link" href="/"><span aria-hidden="true">←</span> Back to booth</a>'}
   </header>
   <div class="delivery-heading">
     <h1 id="deliveryTitle" aria-live="polite">${status.missing ? 'Photos unavailable.' : status.strip === 'ready' ? (status.gif === 'ready' ? 'Your photo strip and GIF are ready.' : 'Your photo strip is ready.') : 'Your photos are on their way.'}</h1>
@@ -325,6 +332,7 @@ const WRITE_TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 const activeArtifacts = new Set();
 const organiserWrites = new Map();
 let activeWrites = 0;
+const artworkOwners = [];
 let diskBytesInFlight = 0;
 let sweeping = false;
 
@@ -352,25 +360,46 @@ function codeEvent(offered) {
   return null;
 }
 
+// The link and the device cookie use separate HMAC scopes. A replacement
+// invalidates link devices without disturbing iPads signed in by code.
+function eventToken(ev) {
+  return boothSignature(ev, `invite/${ev.settings.linkVersion || ''}`);
+}
+
+function linkEvent(offered) {
+  let match = null;
+  for (const ev of events.values()) {
+    if (ev.owner && passwordMatches(offered, eventToken(ev))) match = ev;
+  }
+  return match;
+}
+
+function deviceSignature(ev, expires, nonce, link) {
+  const scope = link ? `link/${ev.settings.linkVersion || ''}` : 'device';
+  return boothSignature(ev, `${scope}/${expires}/${nonce}`);
+}
+
 const BOOTH_COOKIE = 'booth_writer';
 const BOOTH_SESSION_SECONDS = 7 * 24 * 60 * 60;
 const ORGANISER_BOOTH_COOKIE_SECONDS = 400 * 24 * 60 * 60;
 
 // The event this device signed in to as a booth, while it still accepts uploads.
 function boothEvent(value) {
-  const match = /^([a-z0-9-]{3,41})\.(\d{1,16})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})$/.exec(value);
+  const match = /^([a-z0-9-]{3,41})\.(\d{1,16})\.([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{43})(\.link)?$/.exec(value);
   if (!match) return null;
-  const [, slug, expires, nonce, signature] = match;
+  const [, slug, expires, nonce, signature, link] = match;
   const ev = events.get(slug);
   if (!ev || (!ev.owner && !BOOTH_TOKEN) || Number(expires) <= Date.now()) return null;
-  return passwordMatches(signature, boothSignature(ev, `device/${expires}/${nonce}`)) ? ev : null;
+  return passwordMatches(signature, deviceSignature(ev, expires, nonce, link)) ? ev : null;
 }
 
 function withShownEvent(req, res, run) {
   const value = cookie(req, BOOTH_COOKIE);
   const ev = boothEvent(value);
   const slug = value.split('.', 1)[0];
-  if (!ev && GENERATED_EVENT_SLUG_RE.test(slug) && !party.registry.events.some(event => event.slug === slug)) {
+  const stale = !ev && GENERATED_EVENT_SLUG_RE.test(slug) && !party.registry.events.some(event => event.slug === slug);
+  const expected = req.headers['x-event-slug'];
+  if (stale || (google && (!ev || (expected && expected !== ev.slug)))) {
     return rejectWrite(res, 401, 'Booth sign-in required.');
   }
   return run(ev || party);
@@ -413,11 +442,17 @@ async function withSessionWrite(req, res, resolve, run) {
   const ip = clientIp(req);
   const ev = resolve();
   if (!ev) {
-    const retry = rejectedWriteRates.wait(ip, IP_WRITE_REQUESTS_PER_MINUTE);
+    const retry = rejectedWriteRates.wait(ip, IP_REJECTED_WRITES_PER_MINUTE);
     if (retry) return rejectWrite(res, 429, 'Too many unauthorized write requests.', retry);
     rejectedWriteRates.hit(ip);
     return rejectWrite(res, 401, 'Booth write authorization required.');
   }
+  return await limitedWrite(req, res, ev, run);
+}
+
+// The concurrency, rate and time limits every stored write shares.
+async function limitedWrite(req, res, ev, run) {
+  const ip = clientIp(req);
   const ownerWrites = organiserWrites.get(ev.owner) ?? 0;
   if (sweeping || activeWrites >= MAX_CONCURRENT_WRITES || ownerWrites >= MAX_ORGANISER_WRITES) {
     return rejectWrite(res, 429, 'Booth is busy. Retry shortly.', 1);
@@ -504,8 +539,18 @@ async function indexEvent(root, startup, ev) {
     if (meta?.clientSessionId && keys.size < MAX_SESSIONS) keys.set(meta.clientSessionId, id);
   }
   if (!ev) return;
+  if (startup) await removeUnusedArtwork(ev);
   const bytes = await storedBytes(root, root);
   Object.assign(ev, { ids, tokens, clientSessions: keys, pending, count: ids.size, bytes });
+}
+
+// A crash between writing artwork and saving its name can leave a file behind.
+async function removeUnusedArtwork(ev) {
+  const dir = path.join(ev.dir, ART_DIR);
+  const used = new Set(Object.values(ev.settings?.artwork || {}));
+  for (const name of await fsp.readdir(dir).catch(() => [])) {
+    if (!used.has(name)) await fsp.rm(path.join(dir, name), { force: true });
+  }
 }
 
 // Sweeps every stored event. With `next`, instead indexes the operator's next
@@ -769,12 +814,12 @@ async function handleGuestPage(req, res, id) {
   const session = await findSession(id);
   res.setHeader('Cache-Control', 'no-store');
   // With Google organisers, an expired link may be anyone's: name no event and link to no booth.
-  const unknown = google ? { ...party, name: 'Photobooth', owner: 'unknown' } : party;
+  const unknown = google ? { name: 'Photobooth', prefix: 'photobooth', config: {}, accent: '#ff2e93' } : party;
   if (!session) return sendHtml(res, 404, guestPageHtml(id, { missing: true, strip: 'unavailable', gif: 'unavailable' }, unknown));
 
   const { ev, dir, mtimeMs } = session;
   const deleteAt = ev && RETENTION_MS ? deletionDate(mtimeMs) : null;
-  sendHtml(res, 200, guestPageHtml(id, await deliveryStatus(id, dir), ev || party, deleteAt));
+  sendHtml(res, 200, guestPageHtml(id, await deliveryStatus(id, dir), ev || unknown, deleteAt));
 }
 
 async function handleGuestFile(req, res, id, filename) {
@@ -782,7 +827,7 @@ async function handleGuestFile(req, res, id, filename) {
   if (!GUEST_FILENAMES.has(filename)) return notFound(res);
   const session = await findSession(id);
   if (!session) return notFound(res);
-  const { prefix } = session.ev || party;
+  const prefix = session.ev?.prefix || (google ? 'photobooth' : party.prefix);
   const { dir } = session;
   const filePath = path.join(dir, filename);
   const downloadName = filename === 'strip.jpg' ? `${prefix}-strip.jpg` : `${prefix}-replay.gif`;
@@ -792,7 +837,7 @@ async function handleGuestFile(req, res, id, filename) {
 // ============ Booth wall: tonight's strips ============
 // The decorative wall uses opaque keys (HMAC of the id with a secret made
 // at boot) and only its small thumb.jpg is reachable, at /wall/<key>.jpg.
-// The separate public gallery below intentionally exposes full guest links.
+// The separate event gallery below intentionally exposes full guest links.
 // Keys change on restart; the booth just re-fetches the list.
 const WALL_SECRET = crypto.randomBytes(32);
 const WALL_MAX = 120;
@@ -834,7 +879,7 @@ async function handleWallThumb(req, res, ev, key) {
   let id = ev.wall.keyToId.get(key);
   if (!id) id = (await loadWall(ev)).keyToId.get(key);
   if (!id) return notFound(res);
-  await sendFile(res, path.join(ev.dir, id, 'thumb.jpg'), { cache: 'public, max-age=86400, immutable' });
+  await sendFile(res, path.join(ev.dir, id, 'thumb.jpg'), { cache: google ? 'no-store' : 'public, max-age=86400, immutable' });
 }
 
 // ============ Gallery ============
@@ -873,11 +918,11 @@ async function handleGalleryThumbnail(req, res, ev, id) {
   if (!strip?.isFile() || !strip.size) return notFound(res);
   const thumb = await fsp.lstat(path.join(dir, 'thumb.jpg')).catch(() => null);
   const filename = thumb?.isFile() && thumb.size ? 'thumb.jpg' : 'strip.jpg';
-  await sendFile(res, path.join(dir, filename), { cache: 'no-cache' });
+  await sendFile(res, path.join(dir, filename), { cache: google ? 'no-store' : 'no-cache' });
 }
 
 // ============ Admin: event setup, listing + bulk download ============
-// The public gallery supports individual browsing; these organiser-only
+// The event gallery supports individual browsing; these organiser-only
 // routes also surface incomplete uploads and provide bulk retrieval.
 
 const AUTH_MAX_FAILURES = 10;
@@ -921,13 +966,13 @@ function startAdminSession(req, res, organiser) {
   setCookie(req, res, ADMIN_COOKIE, id, '/admin', ADMIN_SESSION_SECONDS, organiser ? 'Lax' : 'Strict');
 }
 
-function startBoothSession(req, res, ev) {
+function startBoothSession(req, res, ev, link = false) {
   const expires = Date.now() + BOOTH_SESSION_SECONDS * 1000;
   const nonce = crypto.randomBytes(16).toString('base64url');
-  const signature = boothSignature(ev, `device/${expires}/${nonce}`);
+  const signature = deviceSignature(ev, expires, nonce, link);
   // Path=/ so the booth page also loads this event's config, wall and gallery.
   const cookieSeconds = ev.owner ? ORGANISER_BOOTH_COOKIE_SECONDS : BOOTH_SESSION_SECONDS;
-  setCookie(req, res, BOOTH_COOKIE, `${ev.slug}.${expires}.${nonce}.${signature}`, '/', cookieSeconds);
+  setCookie(req, res, BOOTH_COOKIE, `${ev.slug}.${expires}.${nonce}.${signature}${link ? '.link' : ''}`, '/', cookieSeconds);
 }
 
 function redirect(res, location) {
@@ -940,6 +985,7 @@ function wantsHtml(req) {
 }
 
 function loginPageHtml(error, booth, googleError = false) {
+  const title = google ? 'Party photobooth' : party.name;
   const role = booth ? 'Booth sign-in' : 'Organiser sign-in';
   const label = booth ? (google ? 'Booth code' : 'Booth token') : 'Admin token';
   const withGoogle = !booth && google;
@@ -950,7 +996,7 @@ function loginPageHtml(error, booth, googleError = false) {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>${role} — ${party.name}</title>
+<title>${role} — ${title}</title>
 <link rel="stylesheet" href="/css/theme.css">
 <link rel="stylesheet" href="/css/account.css">
 <style>:root { --accent: ${party.accent}; }</style>
@@ -958,23 +1004,23 @@ function loginPageHtml(error, booth, googleError = false) {
 <body class="sign-in">
 <main>
   ${withGoogle ? `<form method="GET" action="/auth/google">
-    <p class="event-name">${party.name}</p>
+    <p class="event-name">${title}</p>
     <h1>${role}</h1>
     <p>Sign in with your Google account to set up your own events and download their photos.</p>
     ${alert(googleError ? error : '')}
     <button class="account-primary" type="submit">Sign in with Google</button>
   </form>` : ''}
   ${booth || ADMIN_TOKEN ? `<form method="POST" action="${booth ? '/booth/login' : '/admin/login'}">
-    ${withGoogle ? '<h2>Server operator</h2>' : `<p class="event-name">${party.name}</p>
+    ${withGoogle ? '<h2>Server operator</h2>' : `<p class="event-name">${title}</p>
     <h1>${role}</h1>`}
-    <p id="signInPurpose">${booth ? (google ? 'Enter the booth code from the organiser page to upload photos from this booth.' : 'Sign in to upload photos from this booth.') : 'Sign in to set up your event and download photos.'}</p>
+    <p id="signInPurpose">${booth ? (google ? 'Joining a party? Open your event link again. On a booth iPad, enter the booth code from the organiser page.' : 'Sign in to upload photos from this booth.') : 'Sign in to set up your event and download photos.'}</p>
     <div class="token-field">
       <label for="token">${label}</label>
       <input id="token" type="password" name="token" ${withGoogle ? '' : 'autofocus '}required autocomplete="current-password"
         aria-describedby="signInPurpose${tokenError ? ' signInError' : ''}"${tokenError ? ' aria-invalid="true"' : ''}>
       ${alert(tokenError)}
     </div>
-    <button class="account-primary" type="submit">Sign in</button>
+    <button class="${withGoogle ? 'ghost' : 'account-primary'}" type="submit">Sign in</button>
   </form>` : ''}
   <a class="touch-link privacy-link" href="/privacy.html">Privacy policy</a>
 </main>
@@ -982,7 +1028,7 @@ function loginPageHtml(error, booth, googleError = false) {
 </html>`;
 }
 
-async function handleLogin(req, res, url, { booth = false } = {}) {
+async function handleLogin(req, res, url, { booth = false, link = false } = {}) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method === 'GET') {
     const error = url.searchParams.get('error');
@@ -991,9 +1037,12 @@ async function handleLogin(req, res, url, { booth = false } = {}) {
   }
   if (req.method !== 'POST') return notFound(res);
 
-  const failures = booth ? boothFailures : adminFailures;
+  if (link && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin') {
+    return rejectWrite(res, 403, 'Open the event link directly.');
+  }
+  const failures = link ? null : booth ? boothFailures : adminFailures;
   const ip = clientIp(req);
-  const wait = failures.wait(ip, AUTH_MAX_FAILURES);
+  const wait = failures?.wait(ip, AUTH_MAX_FAILURES);
   if (wait) return rejectWrite(res, 429, 'Too many failed attempts.', wait);
   if (activeLogins >= MAX_CONCURRENT_WRITES) return rejectWrite(res, 429, 'Sign-in is busy. Retry shortly.', 1);
 
@@ -1003,14 +1052,17 @@ async function handleLogin(req, res, url, { booth = false } = {}) {
     try { body = await readBody(req, 4096); }
     catch { return rejectWrite(res, 413, 'Payload too large.'); }
     const offered = new URLSearchParams(body.toString('utf8')).get('token');
-    const boothFor = booth && (passwordMatches(offered, BOOTH_TOKEN) ? party : codeEvent(offered));
+    const boothFor = link ? linkEvent(offered)
+      : booth && (passwordMatches(offered, BOOTH_TOKEN) ? party : codeEvent(offered));
     if (booth ? !boothFor : !passwordMatches(offered, ADMIN_TOKEN)) {
-      failures.hit(ip);
+      failures?.hit(ip);
+      if (link) return rejectWrite(res, 401, 'Invalid event link.');
       return sendHtml(res, 401, loginPageHtml(booth && google ? 'Incorrect booth code.' : 'Incorrect token.', booth));
     }
     if (!boothFor?.owner) failures.reset(ip);
-    if (booth) startBoothSession(req, res, boothFor);
+    if (booth) startBoothSession(req, res, boothFor, link);
     else startAdminSession(req, res);
+    if (link) { res.writeHead(204); return res.end(); }
     redirect(res, booth ? '/' : '/admin');
   } finally { activeLogins--; }
 }
@@ -1064,8 +1116,12 @@ async function organiserFor({ sub, email }) {
   let organiser = organisers.get(id);
   if (organiser?.registry.email === address) return organiser;
   organiser ??= { id, file: path.join(ORGANISERS_DIR, `${id}.json`), registry: { active: null, events: [] } };
+  // A concurrent email update must not restore an older link version.
+  if (organiser.saving) return organiser;
   const registry = { ...organiser.registry, email: address };
-  await saveEvents(organiser.file, registry);
+  organiser.saving = true;
+  try { await saveEvents(organiser.file, registry); }
+  finally { organiser.saving = false; }
   organiser.registry = registry;
   organisers.set(id, organiser);
   return organiser;
@@ -1073,10 +1129,94 @@ async function organiserFor({ sub, email }) {
 
 let savingEvent = false;
 
-async function handleEventSetup(req, res, organiser) {
-  // No cross-origin forms or simple requests may mutate the cookie-authenticated event.
+// No cross-origin forms or simple requests may mutate the cookie-authenticated event.
+function crossSite(req) {
   const site = req.headers['sec-fetch-site'];
-  if (site && site !== 'same-origin') return rejectWrite(res, 403, 'Open setup on the booth server.');
+  return !!site && site !== 'same-origin';
+}
+
+// Artwork belongs to one event: an organiser's own, or the operator's active one.
+function adminEvent(organiser, slug) {
+  if (!organiser) return slug === party.slug ? party : null;
+  const ev = events.get(slug);
+  return ev?.owner === organiser.id ? ev : null;
+}
+
+async function limitedArtwork(req, res, organiser, ev, role) {
+  if (artworkOwners.length >= 8 || (ev.owner && artworkOwners.filter(owner => owner === ev.owner).length >= 2)) {
+    return rejectWrite(res, 429, 'Booth is busy. Retry shortly.', 1);
+  }
+  artworkOwners.push(ev.owner);
+  try { return await handleArtwork(req, res, organiser, ev, role); }
+  finally { artworkOwners.splice(artworkOwners.indexOf(ev.owner), 1); }
+}
+
+// PUT replaces one image and DELETE removes it. Files are kept until then: they
+// are outside the session folders, so the photo clean-up never touches them.
+async function handleArtwork(req, res, organiser, ev, role) {
+  let data = null, image;
+  if (req.method === 'PUT') {
+    if (Number(req.headers['content-length'] || 0) > MAX_ART_UPLOAD_BYTES) return rejectWrite(res, 413, 'Artwork can be up to 20 MB.');
+    try { data = await readBody(req, MAX_ART_UPLOAD_BYTES); }
+    catch (err) {
+      if (err.message !== 'Payload too large') throw err;
+      return rejectWrite(res, 413, 'Artwork can be up to 20 MB.');
+    }
+    const { W, H } = layoutSize();
+    image = inspectArtwork(data, role, Math.max(W, H));
+    if (typeof image === 'string') return sendJson(res, 415, { error: image });
+  }
+  if (organiser ? organiser.saving : savingEvent) return sendJson(res, 409, { error: 'Another change is saving. Try again in a moment.' });
+  if (organiser) organiser.saving = true;
+  else savingEvent = true;
+  try {
+    // Read after the upload arrived: the event may have changed meanwhile.
+    if (adminEvent(organiser, ev.slug) !== ev) return sendJson(res, 409, { error: 'The active event changed. Reload this page.' });
+    const registry = (organiser || party).registry;
+    const settings = registry.events.find(e => e.slug === ev.slug);
+    if (!settings?.name) return sendJson(res, 409, { error: 'Save the event before adding artwork.' });
+    const dir = path.join(ev.dir, ART_DIR);
+    const previous = settings.artwork?.[role];
+    const previousBytes = previous ? (await fsp.stat(path.join(dir, previous)).catch(() => null))?.size ?? 0 : 0;
+    const added = (data?.length ?? 0) - previousBytes;
+    const artwork = { ...settings.artwork };
+    delete artwork[role];
+    const reserved = Math.max(added, 0);
+    const writing = ev.owner ? data?.length ?? 0 : 0;
+    if (data) {
+      const full = (added > 0 && organiserLimit(ev, added)) || diskLimit(ev, data.length)
+        || (ev.bytes + added > MAX_STORAGE_BYTES ? 'Storage limit reached.' : '');
+      if (full) return rejectWrite(res, 507, full);
+      artwork[role] = artName(role, image.ext);
+    }
+    const updated = { ...settings, artwork };
+    const next = { ...registry, events: registry.events.map(e => e === settings ? updated : e) };
+    ev.bytes += reserved;
+    diskBytesInFlight += writing;
+    try {
+      if (data) {
+        await fsp.mkdir(dir, { recursive: true });
+        await fsp.writeFile(path.join(dir, artwork[role]), data, { flag: 'wx' });
+      }
+      await saveEvents(organiser ? organiser.file : SETTINGS_FILE, next);
+    } catch (err) {
+      ev.bytes -= reserved;
+      if (data) await fsp.rm(path.join(dir, artwork[role]), { force: true });
+      throw err;
+    } finally { diskBytesInFlight -= writing; }
+    if (organiser) organiser.registry = next;
+    Object.assign(ev, eventFields(ev.slug, updated), organiser ? {} : { registry: next });
+    ev.bytes += added - reserved;
+    if (previous) await fsp.rm(path.join(dir, previous), { force: true });
+    sendJson(res, 200, { name: artwork[role] ?? null });
+  } finally {
+    if (organiser) organiser.saving = false;
+    else savingEvent = false;
+  }
+}
+
+async function handleEventSetup(req, res, organiser) {
+  if (crossSite(req)) return rejectWrite(res, 403, 'Open setup on the booth server.');
   if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return rejectWrite(res, 415, 'Expected JSON.');
   }
@@ -1087,7 +1227,8 @@ async function handleEventSetup(req, res, organiser) {
   catch { return sendJson(res, 400, { error: 'Invalid settings.' }); }
   if (!input || typeof input.current !== 'string') return sendJson(res, 400, { error: 'Missing current event.' });
   if (organiser) return handleOrganiserSetup(res, organiser, input);
-  if (input.current !== party.slug) return sendJson(res, 409, { error: 'The active event changed. Reload this page.' });
+  if (input.action === 'replaceLink') return notFound(res);
+  if (input.current !== party.slug) return sendJson(res, 409, { stale: true, error: 'The active event changed. Reload this page.' });
   const registry = updateEvents(party.registry, input);
   if (!registry) return sendJson(res, 400, { error: 'Check the event details and colours.' });
   const busy = () => sendJson(res, 409, { error: 'The booth is busy. Try again in a moment.' });
@@ -1099,18 +1240,18 @@ async function handleEventSetup(req, res, organiser) {
       // Edit in place: the session index belongs to the same live event.
       Object.assign(party, eventFields(party.slug, registry.events.find(e => e.slug === party.slug)), { registry });
     } else if (!await maintainStorage({ next: activeParty(registry) })) return busy();
-    sendJson(res, 200, { slug: party.slug });
+    sendJson(res, 200, { slug: party.slug, name: party.config.name });
   } finally { savingEvent = false; }
 }
 
 // An organiser's events all stay live; `active` only picks the one /admin shows.
 async function handleOrganiserSetup(res, organiser, input) {
   const { registry } = organiser;
-  if (input.current !== (registry.active ?? '')) return sendJson(res, 409, { error: 'Your events changed. Reload this page.' });
+  if (input.current !== (registry.active ?? '')) return sendJson(res, 409, { stale: true, error: 'Your events changed. Reload this page.' });
   const next = (input.action === 'create' || registry.active) && updateEvents(registry, input);
   if (!next) return sendJson(res, 400, { error: 'Check the event details and colours.' });
-  if (savingEvent) return sendJson(res, 409, { error: 'Another change is saving. Try again in a moment.' });
-  savingEvent = true;
+  if (organiser.saving) return sendJson(res, 409, { error: 'Another change is saving. Try again in a moment.' });
+  organiser.saving = true;
   try {
     const settings = next.events.find(e => e.slug === next.active);
     const ev = events.get(settings.slug) || liveEvent(settings.slug, settings, organiser.id);
@@ -1120,8 +1261,8 @@ async function handleOrganiserSetup(res, organiser, input) {
     organiser.registry = updated;
     Object.assign(ev, eventFields(ev.slug, settings));
     events.set(ev.slug, ev);
-    sendJson(res, 200, { slug: ev.slug });
-  } finally { savingEvent = false; }
+    sendJson(res, 200, eventAccess(ev));
+  } finally { organiser.saving = false; }
 }
 
 // Every session in an event's directory, newest first.
@@ -1158,7 +1299,8 @@ async function listSessions(filenames, root) {
 function formatBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${+(n / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
 // --- Minimal ustar tar writer (zero deps, streamed) ---
@@ -1232,6 +1374,14 @@ async function* tarStream(sessions, manifestBuf, nowSec, root) {
   yield Buffer.alloc(1024); // two zero blocks terminate the archive
 }
 
+const layoutSize = () => ({ ...baseConfig.layout, ...baseConfig.styles?.[0]?.layout });
+
+function organiserBase() {
+  const { layout, styles, art, defaultStyle, theme, accent, page, strip } = baseConfig;
+  return { layout, styles, art, defaultStyle, theme, accent,
+    page: { background: page?.background }, strip: { showDate: strip?.showDate, frame: strip?.frame } };
+}
+
 // slug is '' for an organiser with no events yet, which opens the form to create one.
 function eventSetupHtml({ config, slug, settings, name, accent }, registry, organiser) {
   const alternatives = registry.events.filter(e => e.slug !== slug).map(e =>
@@ -1240,6 +1390,17 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
   const artOptions = Array.from(ART_CHOICES, ([id, label]) =>
     `<option value="${id}" ${id === settings.art ? 'selected' : ''}>${escapeHtml(label)}</option>`
   );
+  const { W, H } = layoutSize();
+  const divisor = (a, b) => b ? divisor(b, a % b) : a;
+  const ratio = `${W / divisor(W, H)}:${H / divisor(W, H)}`;
+  // `<` is escaped so no saved name can close the script element.
+  const previewData = JSON.stringify({ base: organiser ? organiserBase() : baseConfig, baseSlug: organiser ? undefined : BASE_SLUG, artwork: settings?.artwork || {}, size: { W, H } }).replace(/</g, '\\u003c');
+  const artRow = (role, title, note, accept) => `<div class="art-row" data-role="${role}">
+          <label for="art-${role}">${title} <span class="dim">${note}</span></label>
+          <input type="file" id="art-${role}" accept="${accept}">
+          <button class="ghost" type="button" hidden>Remove ${title.toLowerCase()}</button>
+          <p class="art-note" role="status"></p>
+        </div>`;
   return `<section class="event-setup" aria-labelledby="setupTitle">
     <div class="setup-heading">
       <h1 id="setupTitle">Event setup</h1>
@@ -1251,6 +1412,14 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
       </form>` : ''}
       <button class="ghost" id="newEvent" type="button">New event</button>
     </div>
+    <div class="setup-layout">
+    <aside class="setup-preview" aria-labelledby="previewTitle">
+      <h2 id="previewTitle">Strip preview</h2>
+      <div class="preview-strip"><img id="previewImage" alt="" hidden></div>
+      <div id="previewLayouts" role="group" aria-label="Preview layout"></div>
+      <p id="previewStatus" class="dim" role="status">Drawing preview…</p>
+    </aside>
+    <div class="setup-form">
     <form id="eventSetup" method="post" action="/admin/event" data-current="${escapeHtml(slug)}"${organiser ? ' data-organiser' : ''}>
       <div class="setup-fields">
         <label>Event name<input name="name" type="text" value="${name}" required maxlength="60" pattern=".*\\S.*"></label>
@@ -1267,6 +1436,17 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
         <label>Strip art<select name="art">${artOptions.join('')}</select></label>
         <label>Paper colour<input name="paperColor" type="color" value="${escapeHtml(settings.paperColor || config.art?.paperColor || '#ffffff')}"></label>
       </div>
+      <fieldset class="own-art"><legend>Your own artwork</legend>
+        <p class="dim" id="artHelp">Make it ${W} × ${H} px (${ratio}). Other shapes are cropped (background) or stretched (overlay).</p>
+        <div class="art-templates">
+          <p>Design under a template in Canva or similar, hide the guide layer, then export.</p>
+          <div id="templateButtons"></div>
+          <p class="dim" id="templateNote" role="status"></p>
+        </div>
+        ${artRow('bg', 'Background', 'behind the photos', 'image/jpeg,image/png,image/webp')}
+        ${artRow('fg', 'Overlay', 'on top, optional', 'image/png,image/webp')}
+        <p class="dim">An overlay replaces the printed event name, so draw your title into it. Paper colour sets whether the date prints light or dark.</p>
+      </fieldset>
       <input type="hidden" name="frame" value="${escapeHtml(settings.frame || config.strip?.frame || 'minimal')}">
       <div class="setup-actions">
         <button class="account-primary" type="submit">Save changes</button>
@@ -1274,6 +1454,9 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
       </div>
     </form>
     <p id="setupStatus" role="status"></p>
+    </div>
+    </div>
+    <script type="application/json" id="setupData">${previewData}</script>
   </section>`;
 }
 
@@ -1291,7 +1474,7 @@ async function usageHtml(organiser) {
       ${cell('Photos', ev.count)}${cell('Storage', formatBytes(ev.bytes))}
       ${cell('Next deletion', RETENTION_MS && Number.isFinite(oldest) ? deletionDate(oldest) : '—')}</tr>`;
   }));
-  return `<section class="session-summary usage" aria-labelledby="usageTitle">
+  const html = `<section class="session-summary usage" aria-labelledby="usageTitle">
     <h2 id="usageTitle">Your photos and storage</h2>
     <div class="usage-meters">
       <label for="photoUsage">Photos: <strong>${photos} of ${ORGANISER_MAX_PHOTOS}</strong> used</label>
@@ -1308,15 +1491,37 @@ async function usageHtml(organiser) {
       <tbody role="rowgroup">${rows.join('')}</tbody>
     </table>` : ''}
   </section>`;
+  return { html, urgent: full || near };
+}
+
+function eventAccess(ev) {
+  return { slug: ev.slug, name: ev.config.name, link: `${BASE_URL}/e#${eventToken(ev)}`, code: boothCode(ev.slug) };
 }
 
 function boothHtml(ev) {
-  return `<section class="session-summary" aria-labelledby="boothTitle">
+  const { link, code } = ev ? eventAccess(ev) : { link: '', code: '' };
+  const name = ev?.name || '';
+  return `<div id="eventAccess"${ev ? '' : ' hidden'}>
+  <section class="session-summary event-share" aria-labelledby="shareTitle">
+    <div>
+      <h2 id="shareTitle">Event link</h2>
+      <p>Anyone with this link can take photos and see this event’s gallery.</p>
+      <input type="text" id="eventLink" aria-label="Event link" readonly value="${escapeHtml(link)}">
+      <div class="archive-actions">
+        <button id="copyLink" type="button">Copy link</button>
+        <button id="replaceLink" type="button" class="ghost">Replace link</button>
+        <span role="status" id="linkStatus"></span>
+      </div>
+      <p class="dim">Replacing the link signs out devices that joined through it. Photo links already opened or shared keep working until the photos are deleted.</p>
+    </div>
+    <div id="eventQr" role="img" aria-label="Scan to join ${name}"></div>
+  </section>
+  <section class="session-summary" aria-labelledby="boothTitle">
     <h2 id="boothTitle">Booth sign-in</h2>
-    <p>On the booth iPad, open <strong>${escapeHtml(BASE_URL)}/booth/login</strong> and enter the booth code for ${ev.name}:</p>
-    <p class="booth-code"><code>${boothCode(ev.slug)}</code></p>
-    <p class="dim">Anyone with this code can add photos to this event, so keep it private. Each event has its own code.</p>
-  </section>`;
+    <p>On the booth iPad, open <strong>${escapeHtml(BASE_URL)}/booth/login</strong> and enter the booth code for <span id="boothName">${name}</span>:</p>
+    <p class="booth-code"><code id="boothCode">${code}</code></p>
+    <p class="dim">Keep this code private. It also gives access to the gallery.</p>
+  </section></div>`;
 }
 
 // The operator's view of how much the Google organisers store in total.
@@ -1338,7 +1543,7 @@ async function handleAdminIndex(req, res, organiser) {
   const totalBytes = sessions.reduce((sum, s) => sum + s.bytes, 0);
   const incomplete = sessions.filter((s) => !s.complete).length;
   // An organiser with no events yet gets the base theme and an empty create form.
-  const shown = current || { ...party, slug: '', name: '' };
+  const shown = current || { ...eventFields('', {}), config: organiserBase(), slug: '', name: '' };
   const rows = sessions.map((s) => {
     const links = s.files.map((f) => {
       const prefix = f.name === PRINT_FILENAME ? '/admin' : '';
@@ -1360,6 +1565,8 @@ async function handleAdminIndex(req, res, organiser) {
     </tr>`;
   }).join('\n');
 
+  // Storage leads only when it needs action; otherwise the event comes first.
+  const meters = organiser ? await usageHtml(organiser) : null;
   sendHtml(res, 200, `<!DOCTYPE html>
 <html lang="en" data-theme="${shown.config.theme === 'dark' ? 'dark' : 'light'}">
 <head>
@@ -1371,20 +1578,28 @@ async function handleAdminIndex(req, res, organiser) {
 <style>:root { --accent: ${shown.accent}; }</style>
 <script src="/js/public-mode.js" defer></script>
 <script src="/js/admin.js" defer></script>
+${organiser ? '<script src="/vendor/qrcode.min.js" defer></script><script src="/js/event-link.js" defer></script>' : ''}
 </head>
 <body>
 <main class="admin">
   <header>
     <div>
-      <p class="event-name">${current ? current.name : 'Your events'}</p>
+      <p class="event-name" id="eventName">${current ? current.name : 'Your events'}</p>
       ${organiser ? `<p class="dim">Signed in as ${escapeHtml(organiser.registry.email || 'a Google account')}</p>` : ''}
     </div>
     <form method="POST" action="/admin/logout"><button class="ghost" type="submit">Sign out</button></form>
   </header>
-  ${organiser ? await usageHtml(organiser) : ''}
-  ${organiser && current ? boothHtml(current) : ''}
+  ${meters?.urgent ? meters.html : ''}
+  ${organiser ? boothHtml(current) : ''}
   ${eventSetupHtml(shown, organiser ? organiser.registry : party.registry, !!organiser)}
+  ${meters && !meters.urgent ? meters.html : ''}
   ${!organiser && google ? organisersHtml() : ''}
+  <div id="eventRecords">
+  <section class="session-summary" id="localPrints" hidden aria-labelledby="localPrintTitle">
+    <h2 id="localPrintTitle">Print recovery</h2>
+    <p id="localPrintStatus" role="status">Checking for pending prints saved in this browser…</p>
+    <ul class="session-files" id="localPrintList"></ul>
+  </section>
   ${current ? `<section class="session-summary" aria-labelledby="sessionsTitle">
     <h2 id="sessionsTitle">Sessions</h2>
     <ul class="session-stats">
@@ -1399,15 +1614,11 @@ async function handleAdminIndex(req, res, organiser) {
       <a class="touch-link" href="/admin/manifest.json">Session manifest (.json)</a>
     </div>` : ''}
   </section>` : ''}
-  <section class="session-summary" aria-labelledby="localPrintTitle">
-    <h2 id="localPrintTitle">Print recovery</h2>
-    <p id="localPrintStatus" role="status">Checking for pending prints saved in this browser…</p>
-    <ul class="session-files" id="localPrintList"></ul>
-  </section>
   ${sessions.length ? `<table role="table" aria-labelledby="sessionsTitle">
     <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Session</th><th scope="col" role="columnheader">Uploaded (UTC)</th><th scope="col" role="columnheader">Files</th>${RETENTION_MS ? '<th scope="col" role="columnheader">Deleted on</th>' : ''}</tr></thead>
     <tbody role="rowgroup">${rows}</tbody>
   </table>` : current ? '<p class="empty">No sessions yet.</p>' : ''}
+  </div>
 </main>
 <script src="/js/delivery.js" defer></script>
 <script src="/js/admin-prints.js" defer></script>
@@ -1480,6 +1691,17 @@ const server = http.createServer({
     const url = new URL(req.url, `http://${req.headers.host}`);
     const p = url.pathname;
 
+    if (google && p === '/e') {
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      if (req.method === 'GET') return await serveStatic(req, res, '/join.html');
+      return await handleLogin(req, res, url, { booth: true, link: true });
+    }
+    if (google && req.method === 'GET' && (p === '/' || p === '/party.html')) {
+      res.setHeader('Cache-Control', 'no-store');
+      if (!boothEvent(cookie(req, BOOTH_COOKIE))) return await serveStatic(req, res, '/home.html');
+    }
+
     if (p === '/healthz') {
       return sendJson(res, 200, { ok: true });
     }
@@ -1496,7 +1718,8 @@ const server = http.createServer({
 
     if (p === '/api/session' && req.method === 'GET') {
       if (!BOOTH_TOKEN && !google) return rejectWrite(res, 503, 'Booth uploads are disabled.');
-      if (!boothEvent(cookie(req, BOOTH_COOKIE))) return rejectWrite(res, 401, 'Booth sign-in required.');
+      const ev = boothEvent(cookie(req, BOOTH_COOKIE));
+      if (!ev || (req.headers['x-event-slug'] ?? ev.slug) !== ev.slug) return rejectWrite(res, 401, 'Booth sign-in required.');
       res.setHeader('Cache-Control', 'no-store');
       return sendJson(res, 200, { ok: true });
     }
@@ -1562,7 +1785,9 @@ const server = http.createServer({
         return redirect(res, '/admin/login');
       }
       const save = p === '/admin/event' && req.method === 'POST';
-      if (!save && req.method !== 'GET') return notFound(res);
+      const art = p.match(/^\/admin\/artwork\/([^/]+)\/([^/]+)$/);
+      const artWrite = art && ART_ROLES.includes(art[2]) && (req.method === 'PUT' || req.method === 'DELETE');
+      if (!save && !artWrite && req.method !== 'GET') return notFound(res);
 
       const { status, organiser } = adminAuth(req);
       if (status !== 'ok') {
@@ -1570,7 +1795,7 @@ const server = http.createServer({
         const wait = adminFailures.wait(ip, AUTH_MAX_FAILURES);
         if (wait) return rejectWrite(res, 429, 'Too many failed attempts.', wait);
         if (status === 'bad') adminFailures.hit(ip);
-        if (!save && wantsHtml(req)) {
+        if (req.method === 'GET' && wantsHtml(req)) {
           res.writeHead(303, { Location: status === 'bad' ? '/admin/login?error=1' : '/admin/login' });
           return res.end();
         }
@@ -1578,7 +1803,24 @@ const server = http.createServer({
       }
 
       if (save) return await handleEventSetup(req, res, organiser);
+      if (art) {
+        const ev = adminEvent(organiser, art[1]);
+        if (!ev) return notFound(res);
+        if (artWrite) {
+          if (crossSite(req)) return rejectWrite(res, 403, 'Open setup on the booth server.');
+          return await limitedWrite(req, res, ev, () => limitedArtwork(req, res, organiser, ev, art[2]));
+        }
+        if (!ART_FILE_RE.test(art[2])) return notFound(res);
+        return await sendFile(res, path.join(ev.dir, ART_DIR, art[2]),
+          { cache: google ? 'no-store' : 'private, max-age=31536000, immutable' });
+      }
       if (p === '/admin' || p === '/admin/') return await handleAdminIndex(req, res, organiser);
+      // The setup preview draws the event's own artwork before any booth sign-in.
+      m = p.match(/^\/admin\/folder-art\/([^/]+)$/);
+      if (m) {
+        if (!BASE_ART_FILES.has(m[1])) return notFound(res);
+        return await sendFile(res, path.join(EVENT_DIR, m[1]), { cache: 'private, max-age=300' });
+      }
       // Organisers reach only the event their page shows; the operator, the active one.
       const current = organiser ? events.get(organiser.registry.active) : party;
       if (!current) return notFound(res);

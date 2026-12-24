@@ -1,6 +1,7 @@
 // ============ Guest handoff and durable delivery ============
 let deliveryOutbox;
 let boothSignedOut = false;
+const PHONE_LAYOUT = '(max-width: 700px), (max-height: 500px)';
 const deliveryQueueBtn = document.getElementById('deliveryQueueBtn');
 const deliveryQueueDialog = document.getElementById('deliveryQueueDialog');
 const deliveryQueueList = document.getElementById('deliveryQueueList');
@@ -12,6 +13,21 @@ function showBoothSignIn() {
   renderDeliveryQueue();
 }
 
+async function checkBoothSession() {
+  const privacyLink = document.querySelector('.privacy-link');
+  try {
+    await BoothDelivery.transport.json('/api/session', 'GET', undefined, EVENT.slug);
+  } catch (err) {
+    if (err.status === 401) showBoothSignIn();
+    privacyLink.hidden = !boothSignedOut && err.status !== 503;
+    return;
+  }
+  privacyLink.hidden = true;
+  boothSignedOut = false;
+  await deliveryOutbox.unblock();
+  renderDeliveryQueue();
+}
+
 async function initDelivery() {
   deliveryOutbox = new BoothDelivery.Outbox({
     eventSlug: EVENT.slug, currentKey: () => state.sessionToken,
@@ -19,12 +35,7 @@ async function initDelivery() {
   });
   deliveryQueueBtn.addEventListener('click', () => { deliveryQueueDialog.showModal(); renderDeliveryQueue(); });
   document.getElementById('deliveryQueueClose').addEventListener('click', () => deliveryQueueDialog.close());
-  void BoothDelivery.transport.json('/api/session', 'GET', undefined, EVENT.slug).then(() => {
-    document.querySelector('.privacy-link').hidden = true;
-  }, (err) => {
-    document.querySelector('.privacy-link').hidden = err.status !== 401 && err.status !== 503;
-    if (err.status === 401) showBoothSignIn();
-  });
+  void checkBoothSession();
   await deliveryOutbox.init();
   document.getElementById('deliveryRetryBtn').addEventListener('click', () => deliveryOutbox.retry());
   savedLocallyBtn.addEventListener('click', () => {
@@ -34,6 +45,7 @@ async function initDelivery() {
   const resume = () => {
     if (document.hidden) return;
     void deliveryOutbox.retry(false);
+    void checkBoothSession();
     renderDeliveryQueue();
     if (state.currentDelivery) updateDeliveryResult(state.currentDelivery);
   };
@@ -41,6 +53,9 @@ async function initDelivery() {
   window.addEventListener('offline', resume);
   document.addEventListener('visibilitychange', resume);
   window.addEventListener('pageshow', resume);
+  matchMedia(PHONE_LAYOUT).addEventListener('change', () => {
+    if (state.currentDelivery) updateDeliveryResult(state.currentDelivery);
+  });
   // Persistence is best effort; quota failures still keep files in memory.
   navigator.storage?.persist?.().catch(() => {});
 }
@@ -55,16 +70,16 @@ function saveDeliveryBlob(blob, filename) {
 
 function renderDeliveryQueue() {
   if (!deliveryOutbox) return;
-  const jobs = [...deliveryOutbox.jobs.values()];
-  const needsSignIn = boothSignedOut || jobs.some((job) => job.eventSlug === EVENT.slug
-    && (job.errors.strip?.status === 401 || job.errors.extras?.status === 401));
+  const jobs = [...deliveryOutbox.jobs.values()].filter(job => job.eventSlug === EVENT.slug);
+  const needsSignIn = boothSignedOut || jobs.some(job =>
+    job.errors.strip?.status === 401 || job.errors.extras?.status === 401);
   deliveryQueueBtn.hidden = !needsSignIn && !jobs.length && !deliveryOutbox.storageError;
   deliveryQueueBtn.textContent = needsSignIn ? 'Booth signed out' : jobs.length ? `${jobs.length} delivery pending` : 'Photo storage unavailable';
   boothSignInLink.hidden = !needsSignIn;
   let status = deliveryOutbox.storageError
     ? 'Local storage is unavailable. Keep this page open until your photos upload.'
-    : needsSignIn ? 'Sign in to resume photo delivery.'
-    : 'Photos stay on this iPad until delivery finishes. Keep the booth open to retry automatically.';
+    : needsSignIn ? 'Open your event link again, or sign in on the booth device.'
+    : 'Photos stay on this device until delivery finishes. Keep the booth open to retry automatically.';
   const prints = jobs.filter(BoothDelivery.pendingPrint);
   if (prints.some((job) => job.durableStrip)) status += ' Organisers can recover saved prints from the admin page in this browser.';
   if (prints.some((job) => !job.durableStrip)) status += ' Some prints are only in this tab. Keep it open and retry delivery.';
@@ -80,9 +95,7 @@ function renderDeliveryQueue() {
       deliveryQueueList.append(row);
     }
     row.querySelector('h3').textContent = `${new Date(job.createdAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} · ${job.eventSlug}`;
-    row.querySelector('p').textContent = job.eventSlug !== EVENT.slug
-      ? 'Waiting for this event to be active. You can save the guest copies here.'
-      : job.storageError ? 'Local storage failed. Keep this page open. You can save the guest copies here.'
+    row.querySelector('p').textContent = job.storageError ? 'Local storage failed. Keep this page open. You can save the guest copies here.'
       : job.failedGif ? 'The replay could not upload. Save it here.'
       : job.errors.strip?.message || job.errors.extras?.message || (job.sent.strip ? 'Photo delivered. Uploads pending.' : 'Waiting to upload.');
     const actions = row.querySelector('div');
@@ -169,16 +182,17 @@ function updateDeliveryResult(job) {
   const queued = navigator.onLine === false || !!job.errors.strip;
   if (job.sent.strip) {
     renderQr(`${location.origin}/s/${job.remoteId}`);
-    resultTitle.textContent = 'Scan to save';
-    handoffStatus.textContent = 'Open your phone camera and point it at the code.';
-    resultFallback.hidden = true;
+    const phone = matchMedia(PHONE_LAYOUT).matches;
+    resultTitle.textContent = phone ? 'Save your photos' : 'Scan to save';
+    handoffStatus.textContent = phone ? 'Scan to save on another device.' : 'Open your phone camera and point it at the code.';
+    resultFallback.hidden = !phone && job.errors.extras?.status !== 507;
     finishPrint();
     if (!job.qrShown) { job.qrShown = true; scheduleAutoReset(); }
   } else {
-    resultTitle.textContent = job.durableStrip ? (queued ? 'Saved on this iPad' : 'Printing your strip…') : 'Save your files';
+    resultTitle.textContent = job.durableStrip ? (queued ? 'Saved on this device' : 'Printing your strip…') : 'Save your files';
     handoffStatus.textContent = !job.durableStrip
       ? 'Local storage is unavailable. Keep the booth open until the upload finishes. You can save your photos here.'
-      : job.errors.strip?.status === 401 ? 'Booth signed out. Tap Done, then open the sign-in notice.'
+      : job.errors.strip?.status === 401 ? 'Booth signed out. Open your event link again, or sign in on the booth device.'
       : job.errors.strip?.permanent ? 'Delivery needs attention. Open Photo delivery to retry or save your photos.'
       : job.errors.strip?.status === 507 ? `${job.errors.strip.message} Save your photos here.`
       : queued ? 'Your photos will appear in Gallery when the connection returns.' : 'Your QR code will appear when the strip uploads.';
@@ -198,7 +212,8 @@ function updateDeliveryResult(job) {
     gifPreview.style.display = 'block'; encodingState.classList.remove('active');
     downloadGifBtn.hidden = false; downloadGifBtn.disabled = false;
     resultNote.textContent = !job.sent.strip ? ''
-      : job.sent.gif ? 'Your GIF is ready on the same link.'
+      : job.errors.extras?.status === 507 && !job.sent.gif ? 'Storage limit reached. Save your GIF here.'
+      : job.sent.gif ? 'Your GIF is ready.'
       : job.failedGif ? 'Replay upload failed. Your photo link still works.'
       : 'Your GIF will appear on the same link when its upload finishes.';
   } else {

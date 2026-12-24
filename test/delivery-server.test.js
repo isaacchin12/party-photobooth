@@ -140,7 +140,7 @@ test('print delivery keeps the paper JPEG in the host exports', async () => {
   ]);
 });
 
-test('signed-in organisers can recover pending prints from this browser', async () => {
+test('signed-in organisers recover only the selected event’s pending prints from this browser', async () => {
   const anonymous = await fetch(`${origin}/admin`, { headers: { Accept: 'text/html' }, redirect: 'manual' });
   assert.equal(anonymous.status, 303);
   assert.equal(anonymous.headers.get('location'), '/admin/login');
@@ -151,7 +151,8 @@ test('signed-in organisers can recover pending prints from this browser', async 
 
   const jobs = [
     { key: 'failed', eventSlug: 'example', sent: {}, blobs: { print: new Blob(['failed paper']) } },
-    { key: 'offline', eventSlug: 'other-event', sent: {}, blobs: { print: new Blob(['other paper']) } },
+    { key: 'offline', eventSlug: 'example', sent: {}, blobs: { print: new Blob(['offline paper']) } },
+    { key: 'other', eventSlug: 'other-event', sent: {}, blobs: { print: new Blob(['other paper']) } },
     { key: 'uploaded', eventSlug: 'example', sent: { print: true }, blobs: { print: new Blob(['uploaded paper']) } },
     { key: 'guest', eventSlug: 'example', sent: {}, blobs: { strip: new Blob(['guest strip']) } },
   ].map((job, index) => ({ ...job, createdAt: Date.UTC(2026, 11, 20, 12, 0, index) }));
@@ -159,6 +160,7 @@ test('signed-in organisers can recover pending prints from this browser', async 
   const element = () => ({ children: [], append(child) { this.children.push(child); } });
   const html = await page.text();
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, element()]));
+  elements.get('eventSetup').dataset = { current: html.match(/data-current="([^"]*)"/)[1] };
   const context = vm.createContext({
     document: {
       getElementById: (id) => elements.get(id) ?? null,
@@ -174,8 +176,22 @@ test('signed-in organisers can recover pending prints from this browser', async 
     if (context.BoothDelivery) context.BoothDelivery.IndexedDBStore.prototype.list = async () => jobs;
   }
   const links = (elements.get('localPrintList')?.children ?? []).map((row) => row.children[0]);
-  assert.deepEqual(links.map((link) => link.download), ['other-event-offline-print.jpg', 'example-failed-print.jpg']);
-  assert.deepEqual(await Promise.all(links.map((link) => objects.get(link.href).text())), ['other paper', 'failed paper']);
+  assert.equal(elements.get('localPrints').hidden, false);
+  assert.deepEqual(links.map((link) => link.download), ['example-offline-print.jpg', 'example-failed-print.jpg']);
+  assert.deepEqual(await Promise.all(links.map((link) => objects.get(link.href).text())), ['offline paper', 'failed paper']);
+
+  const script = await (await fetch(`${origin}/js/admin-prints.js`)).text();
+  context.BoothDelivery.IndexedDBStore.prototype.list = async () => jobs.filter((job) => job.eventSlug !== 'example');
+  elements.get('localPrints').hidden = true;
+  await vm.runInContext(script, context);
+  assert.equal(elements.get('localPrints').hidden, false);
+  const elsewhere = elements.get('localPrintStatus').textContent;
+  assert.match(elsewhere, /for this event.*switch/i);
+  assert.doesNotMatch(elsewhere, /other-event|\d/);
+  context.BoothDelivery.IndexedDBStore.prototype.list = async () => [];
+  elements.get('localPrints').hidden = true;
+  await vm.runInContext(script, context);
+  assert.equal(elements.get('localPrints').hidden, true);
 });
 
 test('unavailable replay state never overrides a completed file', async () => {
@@ -403,7 +419,9 @@ test('stalled upload uses a bounded slot and abort removes its temporary file', 
     assert.equal((await create('pending-second-session')).status, 507);
     request.write('first chunk');
     await waitFor(hasTemporary);
-    assert.equal((await saveEvent({ action: 'create' })).status, 409);
+    const busy = await saveEvent({ action: 'create' });
+    assert.equal(busy.status, 409);
+    assert.equal((await busy.json()).stale, undefined);
     assert.equal((await put(id, 'thumb.jpg', 'thumb', {})).status, 401);
     assert.equal((await put(id, 'thumb.jpg', 'thumb')).status, 429);
   } finally { request.destroy(); }
@@ -569,7 +587,9 @@ test('new events isolate galleries, delivery keys and archives, and can be switc
   assert.notEqual(created.slug, slug);
   assert.notEqual(created.slug.length, 8);
   assert.equal(created.name, eventSettings.name);
-  assert.equal((await saveEvent()).status, 409);
+  const stale = await saveEvent();
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).stale, true);
   assert.equal((await create(key)).status, 409);
   assert.equal((await put(id, 'replay.gif', 'late')).status, 401);
   assert.deepEqual(await wall(), []);

@@ -38,9 +38,9 @@
   // detail is the server's own message, shown for limits it names (507).
   function httpError(status, retryAfter, detail) {
     const messages = {
-      401: 'Booth signed out. Sign in at /booth/login to resume delivery.',
+      401: 'Booth signed out. Open your event link again, or sign in on the booth device.',
       409: 'Waiting for the original event to be active.',
-      410: 'This guest link expired. Save the photos from this iPad.',
+      410: 'This guest link expired. Save the photos from this device.',
       503: 'Booth uploads are disabled.',
       507: 'The server has reached its photo storage or pending delivery limit.',
     };
@@ -119,21 +119,30 @@
     async init() {
       try {
         for (const job of await this.store.list()) {
+          if (job.eventSlug !== this.eventSlug) continue;
           // Frames exist only in the departed tab. Completed GIF blobs survive.
           if (job.gifState === 'encoding') job.gifState = job.blobs.gif ? 'pending' : 'unavailable';
           job.durableStrip = true;
           job.durableGif = !!job.blobs.gif;
-          for (const lane of ['strip', 'extras']) {
-            if (job.errors[lane]?.status === 401) {
-              job.errors[lane].permanent = false;
-              job.nextAt[lane] = 0;
-            }
-          }
+          this.clearAccessErrors(job);
           this.jobs.set(job.key, job);
           await this.save(job);
         }
       } catch (err) { this.storageError = err.message; }
       this.emit();
+      this.wake();
+    }
+    clearAccessErrors(job) {
+      const lanes = ['strip', 'extras'].filter((lane) => [401, 409].includes(job.errors[lane]?.status));
+      for (const lane of lanes) { delete job.errors[lane]; job.nextAt[lane] = 0; }
+      return lanes.length > 0;
+    }
+    async unblock() {
+      for (const job of this.jobs.values()) {
+        if (!this.clearAccessErrors(job)) continue;
+        await this.save(job);
+        this.emit(job);
+      }
       this.wake();
     }
     async save(job) {

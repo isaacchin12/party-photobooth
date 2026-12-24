@@ -1,5 +1,6 @@
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { gunzipSync } from 'node:zlib';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -8,6 +9,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { eventConfig } from '../public/js/event-config.js';
 
 // Google sign-in against a mock Google: discovery, token endpoint and keys.
 const project = fileURLToPath(new URL('../', import.meta.url));
@@ -88,7 +90,7 @@ async function start(name, env = {}, preload = '') {
   });
 }
 async function stop() {
-  if (!child || child.exitCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const stopped = once(child, 'exit'); child.kill(); await stopped;
 }
 
@@ -121,9 +123,12 @@ async function createEvent(headers, name) {
   const current = (await adminPage(headers)).match(/data-current="([^"]*)"/)[1];
   const response = await setup(headers, { ...settings, action: 'create', current, name });
   assert.equal(response.status, 200);
-  const { slug } = await response.json();
+  const { slug, link, code } = await response.json();
   const page = await adminPage(headers);
-  return { slug, code: page.match(/class="booth-code"><code>([0-9A-F-]+)<\/code>/)[1] };
+  assert.equal(page.match(/data-current="([^"]+)"/)[1], slug);
+  assert.equal(page.match(/id="eventLink"[^>]*value="([^"]+)"/)[1], link);
+  assert.equal(page.match(/id="boothCode">([0-9A-F-]+)<\/code>/)[1], code);
+  return { slug, code };
 }
 const signInBooth = (code) => fetch(`${origin}/booth/login`, {
   method: 'POST', body: new URLSearchParams({ token: code }), redirect: 'manual',
@@ -175,7 +180,7 @@ test('Google sign-in runs the authorization code flow and starts an organiser se
   const page = await adminPage(headers);
   assert.match(page, /Signed in as alice@example\.com/);
   assert.match(page, /Photos: <strong>0 of 300<\/strong> used/);
-  assert.match(page, /Storage: <strong>0 B of 1024\.0 MB<\/strong> used/);
+  assert.match(page, /Storage: <strong>0 B of 1 GB<\/strong> used/);
   assert.match(page, /Photos are deleted automatically 30 days after they’re taken/);
   assert.match(page, /data-current=""/);
   assert.equal((await fetch(`${origin}/admin/manifest.json`, { headers })).status, 404);
@@ -254,7 +259,7 @@ test('organisers see and change only their own events, photos and booths', async
   const config = async (headers) => (await (await fetch(`${origin}/event/config.json`, { headers })).json()).name;
   assert.equal(await config(aliceBooth), 'Alice Party');
   assert.equal(await config(bobBooth), 'Bob Party');
-  assert.equal(await config({}), 'Example Event');
+  assert.equal((await fetch(`${origin}/event/config.json`)).status, 401);
   const aliceSession = await (await createSession(aliceBooth, a.slug)).json();
   const bobSession = await (await createSession(bobBooth, b.slug)).json();
   assert.equal((await upload(aliceSession, 'strip.jpg', 'alice strip', a.slug)).status, 200);
@@ -268,7 +273,7 @@ test('organisers see and change only their own events, photos and booths', async
   assert.deepEqual(await gallery(aliceBooth), [aliceSession.id]);
   assert.equal((await (await fetch(`${origin}/api/gallery`, { headers: aliceBooth })).json()).retentionDays, 30);
   assert.deepEqual(await gallery(bobBooth), [bobSession.id]);
-  assert.deepEqual(await gallery({}), []);
+  assert.equal((await fetch(`${origin}/api/gallery`)).status, 401);
   assert.equal((await fetch(`${origin}/api/gallery/${aliceSession.id}/thumbnail`, { headers: bobBooth })).status, 404);
 
   // Each organiser's admin routes cover only their own event.
@@ -289,6 +294,8 @@ test('organisers see and change only their own events, photos and booths', async
   const guest = await (await fetch(`${origin}/s/${aliceSession.id}`)).text();
   assert.match(guest, /Alice Party/);
   assert.doesNotMatch(guest, /Back to booth/);
+  const house = await (await createSession(await booth('fixture-booth-token'), 'example')).json();
+  assert.doesNotMatch(await (await fetch(`${origin}/s/${house.id}`)).text(), /Back to booth/);
   assert.match(guest, /These photos are deleted from the booth server on \d{1,2} \w+ \d{4}, 30 days after they were taken\./);
   assert.equal(await (await fetch(`${origin}/s/${bobSession.id}/strip.jpg`)).text(), 'bob strip');
   const expired = await (await fetch(`${origin}/s/missing1`)).text();
@@ -378,12 +385,14 @@ test('an organiser booth cookie outlives its credential and requires sign-in aga
   assert.equal((await upload(session, 'thumb.jpg', 'operator thumbnail', 'example')).status, 200);
   await stop();
   await start('stale-booth', {}, `Date.now = () => ${signedAt + sevenDaysMs};`);
-  const { items: [wallItem] } = await (await fetch(`${origin}/api/wall`)).json();
+  const operatorAgain = await booth('fixture-booth-token');
+  const { items: [wallItem] } = await (await fetch(`${origin}/api/wall`, { headers: operatorAgain })).json();
 
   const routes = ['/event/config.json', '/event/icon.png', '/api/gallery', '/api/wall',
     `/api/gallery/${session.id}/thumbnail`, `/wall/${wallItem.key}.jpg`];
   for (const route of routes) {
-    assert.equal((await fetch(origin + route)).status, 200, route);
+    assert.equal((await fetch(origin + route, { headers: operatorAgain })).status, 200, route);
+    assert.equal((await fetch(origin + route)).status, 401, route);
     for (const Cookie of [signedIn.Cookie, `booth_writer=${event.slug}.invalid`]) {
       assert.equal((await fetch(origin + route, { headers: { Cookie } })).status, 401, route);
     }
@@ -464,7 +473,7 @@ test('the disk reserve applies to new organiser sessions and streamed uploads', 
 });
 
 test('organiser write slots are shared across events and released on disconnect', async () => {
-  await start('write-slots');
+  await start('write-slots', { MAX_ORGANISER_WRITES: '2' });
   const alice = await organiser('alice');
   const first = await createEvent(alice, 'First');
   const second = await createEvent(alice, 'Second');
@@ -506,6 +515,36 @@ test('organiser write slots are shared across events and released on disconnect'
   }
   await waitForUploads(false);
   assert.equal((await createSession(device, first.slug)).status, 200);
+});
+
+test('ten guests of one event can upload at once while another organiser still uploads', async () => {
+  await start('busy-party');
+  const event = await createEvent(await organiser('alice'), 'Big Party');
+  const other = await createEvent(await organiser('bob'), 'Quiet Party');
+  const device = await booth(event.code);
+  const sessions = [];
+  for (let i = 0; i < 10; i++) sessions.push(await (await createSession(device, event.slug)).json());
+  const requests = sessions.map((session) => {
+    const request = http.request(`${origin}/api/session/${session.id}/strip.jpg`, {
+      method: 'PUT', headers: { Authorization: `Bearer ${session.writeToken}`, 'X-Event-Slug': event.slug },
+    });
+    request.on('error', () => {});
+    request.write('incomplete');
+    return request;
+  });
+  try {
+    let uploading = 0;
+    for (let attempt = 0; attempt < 200 && uploading < 10; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      const files = await Promise.all(sessions.map(session => fs.readdir(path.join(storage, event.slug, session.id))));
+      uploading = files.filter(names => names.some(name => name.endsWith('.upload'))).length;
+    }
+    assert.equal(uploading, 10);
+    const session = await (await createSession(await booth(other.code), other.slug)).json();
+    assert.equal((await upload(session, 'strip.jpg', 'photo', other.slug)).status, 200);
+  } finally {
+    for (const request of requests) request.destroy();
+  }
 });
 
 test('organisers can create more than twenty events and see quota warnings', async () => {
@@ -552,4 +591,502 @@ test('the privacy policy is public and the homepage and sign-in pages link to it
     const href = html.match(/href="([^"]*privacy\.html)"/)?.[1];
     assert.equal(new URL(href ?? '', `${origin}${page}`).href, `${origin}/privacy.html`, page);
   }
+});
+
+// ============ Organiser artwork ============
+// Structurally valid headers are enough: the server reads type and size, not pixels.
+function png(width, height, extra = 0) {
+  const chunk = (type, data) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length);
+    head.write(type, 4, 'latin1');
+    return Buffer.concat([head, data, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr),
+    chunk('IDAT', Buffer.alloc(extra)), chunk('IEND', Buffer.alloc(0))]);
+}
+function jpeg(width, height) {
+  const data = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 0, 0, 0, 1, 1, 0x11, 0, 0xff, 0xd9]);
+  data.writeUInt16BE(height, 7);
+  data.writeUInt16BE(width, 9);
+  return data;
+}
+const artUrl = (slug, rest) => `${origin}/admin/artwork/${slug}/${rest}`;
+const putArt = (headers, slug, role, body) => fetch(artUrl(slug, role), { method: 'PUT', headers, body });
+const removeArt = (headers, slug, role) => fetch(artUrl(slug, role), { method: 'DELETE', headers });
+const artFiles = (slug) => fs.readdir(path.join(storage, slug, '.art')).catch(() => []);
+const boothConfig = async (headers) => (await fetch(`${origin}/event/config.json`, { headers })).json();
+const pageBytes = async (headers) => (await adminPage(headers)).match(/Storage: <strong>([^<]+) of/)[1];
+
+async function ownArtEvent(owner, name) {
+  const event = await createEvent(owner, name);
+  const response = await setup(owner, { ...settings, art: 'own', action: 'edit', current: event.slug, name });
+  assert.equal(response.status, 200);
+  return event;
+}
+
+test('artwork can be added, replaced and removed, and survives a restart and a settings change', async () => {
+  await start('art-lifecycle');
+  const owner = await organiser('art-owner');
+  const { slug, code } = await ownArtEvent(owner, 'Own art');
+  const device = await booth(code);
+
+  const background = jpeg(1080, 1920);
+  const first = await putArt(owner, slug, 'bg', background);
+  assert.equal(first.status, 200);
+  const { name } = await first.json();
+  assert.match(name, /^art-bg-[a-f0-9]{24}\.jpg$/);
+  assert.equal((await putArt(owner, slug, 'fg', png(1080, 1920))).status, 200);
+
+  let config = await boothConfig(device);
+  assert.equal(config.art.bg, name);
+  assert.equal(config.art.scrim, false);
+  assert.match(config.art.fg, /^art-fg-[a-f0-9]{24}\.png$/);
+  const served = await fetch(`${origin}/event/${name}`, { headers: device });
+  assert.equal(served.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(Buffer.from(await served.arrayBuffer()), background);
+  const preview = await fetch(artUrl(slug, name), { headers: owner });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get('cache-control'), 'no-store');
+  const folderArt = await fetch(`${origin}/admin/folder-art/strip-bg.png`, { headers: owner });
+  assert.equal(folderArt.headers.get('cache-control'), 'private, max-age=300');
+
+  const replaced = (await (await putArt(owner, slug, 'bg', png(900, 900))).json()).name;
+  assert.notEqual(replaced, name);
+  assert.equal((await fetch(`${origin}/event/${name}`, { headers: device })).status, 404);
+  assert.deepEqual((await artFiles(slug)).sort(), [replaced, config.art.fg].sort());
+
+  // A settings save keeps the images, and the form cannot set them.
+  const edit = { ...settings, art: 'own', action: 'edit', current: slug, name: 'Renamed' };
+  assert.equal((await setup(owner, { ...edit, artwork: { bg: '../secret' } })).status, 400);
+  assert.equal((await setup(owner, edit)).status, 200);
+  assert.equal((await boothConfig(device)).art.bg, replaced);
+
+  await fs.writeFile(path.join(storage, slug, '.art', 'art-bg-000000000000000000000000.png'), png(1, 1));
+  await stop();
+  await start('art-lifecycle');
+  const again = await booth(code);
+  config = await boothConfig(again);
+  assert.equal(config.art.bg, replaced);
+  assert.equal((await fetch(`${origin}/event/${replaced}`, { headers: again })).status, 200);
+  assert.equal((await artFiles(slug)).length, 2, 'the unreferenced file is cleared at startup');
+
+  const signedIn = await organiser('art-owner');
+  assert.equal((await removeArt(signedIn, slug, 'bg')).status, 200);
+  assert.equal((await removeArt(signedIn, slug, 'fg')).status, 200);
+  config = await boothConfig(again);
+  assert.equal(config.art.bg, undefined);
+  assert.equal(config.art.fg, undefined);
+  assert.deepEqual(await artFiles(slug), []);
+});
+
+test('only the event owner or the operator can change its artwork', async () => {
+  await start('art-permissions');
+  const owner = await organiser('art-a');
+  const other = await organiser('art-b');
+  const { slug, code } = await ownArtEvent(owner, 'Mine');
+  const { name } = await (await putArt(owner, slug, 'bg', png(1080, 1920))).json();
+  const operator = { Authorization: 'Bearer fixture-admin-token' };
+
+  for (const [headers, status] of [[other, 404], [operator, 404], [{}, 401], [await booth(code), 401]]) {
+    assert.equal((await putArt(headers, slug, 'bg', png(10, 10))).status, status);
+    assert.equal((await removeArt(headers, slug, 'bg')).status, status);
+    assert.equal((await fetch(artUrl(slug, name), { headers })).status, status);
+  }
+  const crossSite = await putArt({ ...owner, 'Sec-Fetch-Site': 'cross-site' }, slug, 'bg', png(10, 10));
+  assert.equal(crossSite.status, 403);
+  assert.deepEqual(await artFiles(slug), [name]);
+
+  // The operator manages only the active operator event, saved first.
+  assert.equal((await putArt(operator, 'example', 'bg', png(10, 10))).status, 409);
+  const saved = await setup(operator, { ...settings, art: 'own', action: 'edit', current: 'example' });
+  assert.equal(saved.status, 200);
+  assert.equal((await putArt(operator, 'example', 'bg', png(10, 10))).status, 200);
+  assert.equal((await putArt(owner, 'example', 'bg', png(10, 10))).status, 404);
+});
+
+test('artwork is judged by its bytes, and size and storage limits apply', async () => {
+  await start('art-limits', { ORGANISER_MAX_STORAGE_BYTES: '6000' });
+  const owner = await organiser('art-limits');
+  const { slug } = await ownArtEvent(owner, 'Limits');
+  const send = (body, role = 'bg', type = 'image/png') =>
+    putArt({ ...owner, 'Content-Type': type }, slug, role, body);
+
+  for (const body of ['<svg xmlns="http://www.w3.org/2000/svg"/>', 'GIF89a', Buffer.alloc(0), png(10, 10).subarray(0, 40)]) {
+    assert.equal((await send(body)).status, 415);
+  }
+  assert.equal((await send(jpeg(10, 10), 'fg')).status, 415);
+  assert.equal((await send(png(2049, 10))).status, 415);
+  assert.equal((await send(png(0, 10))).status, 415);
+  // Refused on the declared length, before any of the body is sent.
+  const declared = await new Promise((resolve, reject) => {
+    const request = http.request(artUrl(slug, 'bg'), { method: 'PUT', headers: { ...owner, 'Content-Length': 20 * 1024 * 1024 + 1 } },
+      (response) => { response.resume(); resolve(response.statusCode); request.destroy(); });
+    request.on('error', reject);
+    request.flushHeaders();
+  });
+  assert.equal(declared, 413);
+  assert.equal((await fetch(artUrl(slug, 'logo'), { method: 'PUT', headers: owner, body: png(1, 1) })).status, 404);
+  assert.deepEqual(await artFiles(slug), []);
+
+  assert.equal((await send(png(10, 10, 4000))).status, 200);
+  assert.equal(await pageBytes(owner), '4 KB');
+  const full = await send(png(10, 10, 4000), 'fg');
+  assert.equal(full.status, 507);
+  assert.match((await full.json()).error, /Storage limit/);
+  // Replacing counts only the difference.
+  assert.equal((await send(png(10, 10, 5000))).status, 200);
+  assert.equal(await pageBytes(owner), '5 KB');
+  assert.equal((await removeArt(owner, slug, 'bg')).status, 200);
+  assert.equal(await pageBytes(owner), '0 B');
+});
+
+test('an event with its own artwork serves the upload over the documented layouts', async () => {
+  await start('art-geometry');
+  const owner = await organiser('art-geometry');
+  const { slug, code } = await ownArtEvent(owner, 'Geometry');
+  const { name } = await (await putArt(owner, slug, 'bg', png(1080, 1920))).json();
+  const { art, layout, styles } = await boothConfig(await booth(code));
+
+  assert.equal(art.bg, name);
+  assert.equal(layout.footerTextColor, '#000000');
+  assert.deepEqual([layout.W, layout.H], [1080, 1920]);
+  assert.deepEqual(styles.map((style) => [style.id, style.art, style.layout]), [
+    ['2up', undefined, { COUNT: 2, COLS: 1, SIDE_PAD: 148, HEADER_H: 370, PHOTO_H: 588, PHOTO_GAP: 24, FOOTER_H: 350, captionY: 45, dateY: 80 }],
+    ['3up', undefined, { COUNT: 3, COLS: 1, SIDE_PAD: 270, HEADER_H: 330, PHOTO_H: 405, PHOTO_GAP: 20, FOOTER_H: 335, captionY: 40, dateY: 72 }],
+    ['4up', undefined, { COUNT: 4, COLS: 2, SIDE_PAD: 90, HEADER_H: 370, PHOTO_H: 584, PHOTO_GAP: 24, FOOTER_H: 358, captionY: 50, dateY: 85 }],
+  ]);
+});
+
+test('an upload replaces the zoom and scrim of the event folder and its styles', () => {
+  const art = { bg: 'folder.png', bgZoom: 1.2, scrim: true };
+  const base = { name: 'Base', art, layout: { W: 1080, H: 1920 }, styles: [{ id: '3up', art: { ...art } }] };
+  const config = eventConfig(base, 'base', { ...settings, art: 'own', slug: 'base', artwork: { bg: 'upload.png' } });
+  assert.equal(config.art.bgZoom, 1);
+  assert.equal(config.art.scrim, false);
+  assert.deepEqual(config.styles[0].art, {});
+});
+
+test('artwork may be as large as a tall event layout', async () => {
+  await start('art-tall', {}, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readFile;
+    fs.readFile = async (file, ...rest) => {
+      const data = await read(file, ...rest);
+      if (!String(file).endsWith('events/example/config.json')) return data;
+      const config = JSON.parse(data);
+      Object.assign(config.layout, { W: 1436, H: 3600 });
+      return JSON.stringify(config);
+    };
+    syncBuiltinESMExports();
+  `);
+  const owner = await organiser('art-tall');
+  const { slug } = await ownArtEvent(owner, 'Tall');
+  assert.equal((await putArt(owner, slug, 'bg', png(1436, 3600))).status, 200);
+  assert.equal((await putArt(owner, slug, 'bg', png(1436, 3601))).status, 415);
+});
+
+test('operator artwork survives a restart while another event is active', async () => {
+  await start('art-operator');
+  const operator = { Authorization: 'Bearer fixture-admin-token' };
+  const own = { ...settings, art: 'own', action: 'edit', current: 'example', name: 'First' };
+  assert.equal((await setup(operator, own)).status, 200);
+  const { name } = await (await putArt(operator, 'example', 'bg', png(2048, 2048, 17 * 1024 * 1024))).json();
+  assert.match(name, /^art-bg-/, 'the largest re-encoded PNG is accepted');
+  const second = (await (await setup(operator, { ...settings, action: 'create', current: 'example', name: 'Second' })).json()).slug;
+  await stop();
+  await start('art-operator');
+  assert.equal((await setup(operator, { action: 'switch', current: second, target: 'example' })).status, 200);
+  assert.equal((await fetch(artUrl('example', name), { headers: operator })).status, 200);
+});
+
+test('an organiser page carries none of the base event’s name, date, text or artwork', async () => {
+  const marks = ['Zanzibar Gala', '1999-09-09', 'hosted by Quillon', '#QuillonNight', 'art-bg-', 'art-fg-'];
+  await start('base-privacy', {}, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readFile;
+    fs.readFile = async (file, ...rest) => {
+      const data = await read(file, ...rest);
+      if (!String(file).endsWith('events/example/config.json')) return data;
+      const config = JSON.parse(data);
+      Object.assign(config, { name: 'Zanzibar Gala', date: '1999-09-09' });
+      config.page.host = 'hosted by Quillon';
+      config.strip.text = { hashtag: '#QuillonNight' };
+      return JSON.stringify(config);
+    };
+    syncBuiltinESMExports();
+  `);
+  const operator = { Authorization: 'Bearer fixture-admin-token' };
+  const own = { ...settings, art: 'own', action: 'edit', current: 'example', name: 'Zanzibar Gala', date: '1999-09-09' };
+  assert.equal((await setup(operator, own)).status, 200);
+  assert.equal((await putArt(operator, 'example', 'bg', png(1080, 1920))).status, 200);
+  const operatorPage = await adminPage(operator);
+  for (const mark of marks.slice(0, -1)) assert.ok(operatorPage.includes(mark), `the operator still receives ${mark}`);
+
+  const newcomer = await organiser('privacy-organiser');
+  const empty = await adminPage(newcomer);
+  await createEvent(newcomer, 'Their party');
+  for (const page of [empty, await adminPage(newcomer)]) {
+    for (const mark of marks) assert.ok(!page.includes(mark), `an organiser page holds ${mark}`);
+  }
+});
+
+const linkToken = async (admin) => {
+  const page = await adminPage(admin);
+  const match = page.match(/https:\/\/booth\.example\.test\/e#([\w-]{43})"/);
+  assert.ok(match, 'missing event link');
+  return match[1];
+};
+const redeem = (token) => fetch(origin + '/e', { method: 'POST', body: new URLSearchParams({ token }), redirect: 'manual' });
+async function guest(token) {
+  const response = await redeem(token);
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+  const Cookie = cookieOf(response, 'booth_writer');
+  assert.ok(Cookie && !Cookie.includes(token));
+  return { Cookie };
+}
+
+test('hosted homepage and login pages reveal no operator event', async () => {
+  await start('home');
+  for (const route of ['/', '/party.html', '/admin/login', '/booth/login']) {
+    const page = await (await fetch(origin + route)).text();
+    assert.ok(!page.includes('Example Event') && !page.includes('id="galleryTab"'), route);
+    assert.match(page, /privacy\.html/);
+    if (route === '/') assert.match(page, /event link/i);
+  }
+  const entry = await fetch(origin + '/e');
+  assert.equal(entry.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(entry.headers.get('cache-control'), 'no-store');
+});
+
+test('event links isolate lists, files, downloads and pending uploads while single-session links stay independent', async () => {
+  await start('links');
+  const a = await organiser('alice'), b = await organiser('bob');
+  const first = await createEvent(a, 'Garden');
+  const second = await createEvent(b, 'Orchard');
+  const token = await linkToken(a), other = await linkToken(b);
+  const one = await guest(token), two = await guest(other);
+  const get = (route, headers = one) => fetch(origin + route, { headers });
+  const read = async (route, headers) => (await get(route, headers)).json();
+  const saved = async (headers, slug, marker) => {
+    const session = await (await createSession(headers, slug)).json();
+    for (const file of ['strip.jpg', 'thumb.jpg', 'replay.gif', 'print.jpg']) {
+      assert.equal((await upload(session, file, marker + file, slug)).status, 200);
+    }
+    return session;
+  };
+  const x = await saved(one, first.slug, 'first-'), y = await saved(two, second.slug, 'second-');
+  await fs.mkdir(path.join(storage, 'legacy01'));
+  await fs.writeFile(path.join(storage, 'legacy01', 'strip.jpg'), 'legacy-strip');
+  assert.equal((await createSession(two, first.slug)).status, 409);
+  assert.equal((await upload(x, 'strip.jpg', 'wrong', second.slug)).status, 409);
+  for (const [headers, own, foreign, name, marker] of [[one, x, y, 'Garden', 'first-'], [two, y, x, 'Orchard', 'second-']]) {
+    const config = await read('/event/config.json', headers);
+    assert.equal(config.name, name);
+    assert.ok(!JSON.stringify(config).includes(token) && !JSON.stringify(config).includes(other));
+    assert.equal((await get('/event/icon.png', headers)).status, 200);
+    assert.equal((await get('/event/strip.jpg', headers)).status, 404);
+    const gallery = await read('/api/gallery', headers);
+    assert.deepEqual(gallery.items.map(i => i.id), [own.id]);
+    assert.equal(await (await get(gallery.items[0].thumbnailUrl, headers)).text(), marker + 'thumb.jpg');
+    for (const id of [foreign.id, 'legacy01']) {
+      assert.equal((await get(`/api/gallery/${id}/thumbnail`, headers)).status, 404);
+    }
+    const wall = await read('/api/wall', headers);
+    assert.equal(wall.items.length, 1);
+    const thumb = '/wall/' + wall.items[0].key + '.jpg';
+    const response = await get(thumb, headers);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(await response.text(), marker + 'thumb.jpg');
+    assert.equal((await get(thumb, headers === one ? two : one)).status, 404);
+    for (const visitor of [{}, headers === one ? two : one]) {
+      const page = await (await get('/s/' + own.id, visitor)).text();
+      assert.ok(page.includes(name) && !page.includes(foreign.id));
+      assert.equal((await read(`/api/session/${own.id}/status`, visitor)).gif, 'ready');
+      for (const file of ['strip.jpg', 'replay.gif']) {
+        assert.equal(await (await get(`/s/${own.id}/${file}`, visitor)).text(), marker + file);
+      }
+      for (const file of ['thumb.jpg', 'print.jpg', '.delivery.json']) {
+        assert.equal((await get(`/s/${own.id}/${file}`, visitor)).status, 404);
+      }
+    }
+  }
+  assert.equal(await (await get('/s/legacy01/strip.jpg', {})).text(), 'legacy-strip');
+  assert.doesNotMatch(await (await get('/s/legacy01')).text(), /Garden|Orchard|Example Event/);
+  assert.equal((await read('/api/session/legacy01/status')).strip, 'ready');
+  for (const route of ['/api/gallery', '/api/wall']) {
+    assert.equal((await get(route, { ...two, 'X-Event-Slug': first.slug })).status, 401);
+  }
+  for (const route of ['/admin', '/admin/manifest.json', '/admin/archive.tar', '/admin/archive.tar.gz', `/admin/s/${y.id}/print.jpg`]) {
+    assert.equal((await get(route)).status, 401);
+  }
+  assert.deepEqual((await read('/admin/manifest.json', a)).sessions.map(s => s.id), [x.id]);
+  const page = await adminPage(a);
+  assert.ok(!page.includes(other) && !page.includes(y.id) && !page.includes('Orchard'));
+  for (const ext of ['tar', 'tar.gz']) {
+    const bytes = Buffer.from(await (await get('/admin/archive.' + ext, a)).arrayBuffer());
+    const archive = (ext === 'tar' ? bytes : gunzipSync(bytes)).toString();
+    assert.match(archive, /first-print.jpg/);
+    assert.doesNotMatch(archive, /second-|legacy-strip/);
+  }
+  assert.equal(await (await get(`/admin/s/${x.id}/print.jpg`, a)).text(), 'first-print.jpg');
+  assert.equal((await get(`/admin/s/${y.id}/print.jpg`, a)).status, 404);
+});
+
+test('replacement revokes only link devices and survives edits and restarts', async () => {
+  await start('replace');
+  const a = await organiser('alice'), b = await organiser('bob');
+  const event = await createEvent(a, 'First');
+  await createEvent(b, 'Second');
+  const old = await linkToken(a);
+  const devices = [await guest(old), await guest(old)];
+  const another = await createEvent(a, 'Another party');
+  const separate = await linkToken(a);
+  assert.notEqual(old, separate);
+  assert.equal((await createSession(await guest(old), another.slug)).status, 409);
+  assert.equal((await setup(a, { action: 'switch', current: another.slug, target: event.slug })).status, 200);
+  assert.equal(await linkToken(a), old);
+  const unaffected = [await guest(separate), await booth(event.code), await guest(await linkToken(b))];
+  const change = { action: 'replaceLink', current: event.slug };
+  assert.equal((await setup(devices[0], change)).status, 401);
+  const stale = await setup(b, change);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).stale, true);
+  assert.equal((await setup(a, { ...change, linkVersion: 'chosen' })).status, 400);
+  assert.equal((await setup(a, change)).status, 200);
+  const fresh = await linkToken(a);
+  assert.notEqual(fresh, old);
+  assert.equal((await setup(a, { ...settings, action: 'edit', current: event.slug })).status, 200);
+  assert.equal(await linkToken(a), fresh);
+  await stop();
+  await start('replace');
+  for (const headers of devices) {
+    assert.equal((await createSession(headers, event.slug)).status, 401);
+    assert.equal((await fetch(origin + '/api/gallery', { headers })).status, 401);
+  }
+  for (const headers of [...unaffected, await guest(fresh)]) {
+    assert.equal((await fetch(origin + '/api/session', { headers })).status, 200);
+    const elsewhere = { ...headers, 'X-Event-Slug': 'example' };
+    assert.equal((await fetch(origin + '/api/session', { headers: elsewhere })).status, 401);
+  }
+  const wrong = await redeem(old);
+  assert.equal(wrong.status, 401);
+  const near = await redeem(fresh.slice(0, -1) + (fresh.endsWith('a') ? 'b' : 'a'));
+  assert.equal(near.status, 401);
+  assert.equal(await wrong.text(), await near.text());
+  for (let i = 0; i < 12; i++) assert.equal((await redeem(old)).status, 401);
+  assert.equal((await redeem(fresh)).status, 204);
+  for (let i = 0; i < 10; i++) assert.equal((await signInBooth('wrong')).status, 401);
+  assert.equal((await signInBooth(event.code)).status, 429);
+  assert.equal((await redeem(fresh)).status, 204);
+});
+
+test('artwork changes keep their own tighter limits and leave photo uploads alone', async () => {
+  await start('art-slots');
+  const owners = [];
+  for (const sub of ['ada', 'bea', 'cal', 'dee', 'eve']) {
+    const headers = await organiser(sub);
+    owners.push({ headers, ...await ownArtEvent(headers, sub) });
+  }
+  const requests = [];
+  const pending = async ({ headers, slug }) => {
+    const request = http.request(artUrl(slug, 'bg'), { method: 'PUT', headers: { ...headers, Expect: '100-continue' } });
+    request.on('error', () => {});
+    requests.push(request);
+    await once(request, 'continue');
+  };
+  const busy = async ({ headers, slug }) => assert.equal((await removeArt(headers, slug, 'fg')).status, 429);
+  const [ada, , , , eve] = owners;
+  try {
+    await pending(ada);
+    await pending(ada);
+    await busy(ada);
+    assert.equal((await removeArt(eve.headers, eve.slug, 'fg')).status, 200);
+    for (const owner of owners.slice(1, 4)) { await pending(owner); await pending(owner); }
+    await busy(eve);
+    const session = await (await createSession(await booth(ada.code), ada.slug)).json();
+    assert.equal((await upload(session, 'strip.jpg', 'photo', ada.slug)).status, 200);
+  } finally {
+    for (const request of requests) request.destroy();
+  }
+});
+
+test('uploaded artwork stays with its own event and is never stored by a browser', async () => {
+  await start('art-isolation');
+  const people = [];
+  for (const [sub, width] of [['alice', 1080], ['bob', 900]]) {
+    const admin = await organiser(sub);
+    const event = await ownArtEvent(admin, sub);
+    const bytes = png(width, 1920);
+    const { name } = await (await putArt(admin, event.slug, 'bg', bytes)).json();
+    const token = await linkToken(admin);
+    people.push({ sub, admin, ...event, bytes, name, token, device: await guest(token) });
+  }
+  const [alice, bob] = people;
+  const get = (route, headers = {}) => fetch(origin + route, { headers });
+  const served = async (route, headers, bytes) => {
+    const response = await get(route, headers);
+    assert.equal(response.status, 200, route);
+    assert.equal(response.headers.get('cache-control'), 'no-store', route);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes, route);
+  };
+  const preview = (person) => `/admin/artwork/${person.slug}/${person.name}`;
+  const seesOwnArt = async (person, device) => {
+    const response = await get('/event/config.json', device);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal((await response.json()).art.bg, person.name);
+    await served(`/event/${person.name}`, device, person.bytes);
+  };
+  for (const [own, foreign] of [[alice, bob], [bob, alice]]) {
+    await seesOwnArt(own, own.device);
+    await served(preview(own), own.admin, own.bytes);
+    assert.equal((await get(`/event/${foreign.name}`, own.device)).status, 404);
+    assert.equal((await get(preview(foreign), own.admin)).status, 404);
+    assert.equal((await get(`/admin/artwork/${own.slug}/${foreign.name}`, own.admin)).status, 404);
+    for (const route of ['/event/config.json', `/event/${own.name}`, preview(own)]) {
+      assert.equal((await get(route)).status, 401, route);
+    }
+  }
+
+  const stored = await pageBytes(alice.admin);
+  const booted = await booth(alice.code);
+  assert.equal((await setup(alice.admin, { action: 'replaceLink', current: alice.slug })).status, 200);
+  const fresh = await linkToken(alice.admin);
+  const afterReplacement = async (admin) => {
+    for (const route of ['/event/config.json', `/event/${alice.name}`]) {
+      assert.equal((await get(route, alice.device)).status, 401, route);
+    }
+    await seesOwnArt(alice, await guest(fresh));
+    await seesOwnArt(alice, booted);
+    await seesOwnArt(bob, bob.device);
+    await served(preview(alice), admin, alice.bytes);
+    assert.equal(await pageBytes(admin), stored);
+  };
+  await afterReplacement(alice.admin);
+  await stop();
+  await start('art-isolation');
+  const admin = await organiser('alice');
+  await afterReplacement(admin);
+
+  assert.equal((await fetch(`${origin}/admin/logout`, { method: 'POST', headers: admin, redirect: 'manual' })).status, 303);
+  assert.equal((await get(preview(alice), admin)).status, 401);
+  assert.equal((await get(preview(alice), await organiser('bob'))).status, 404);
+});
+
+test('without Google sign-in the operator keeps cached previews and the booth link', async () => {
+  await start('art-operator', { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' });
+  const operator = { Authorization: 'Bearer fixture-admin-token' };
+  assert.equal((await setup(operator, { ...settings, art: 'own', action: 'edit', current: 'example' })).status, 200);
+  const { name } = await (await putArt(operator, 'example', 'bg', png(1080, 1920))).json();
+  const preview = await fetch(artUrl('example', name), { headers: operator });
+  assert.equal(preview.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+  const session = await (await createSession(await booth('fixture-booth-token'), 'example')).json();
+  assert.match(await (await fetch(`${origin}/s/${session.id}`)).text(), /Back to booth/);
 });

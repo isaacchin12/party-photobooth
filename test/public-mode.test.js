@@ -48,6 +48,64 @@ test('public strip styles tile 1080x1920 cleanly and all presets normalize clean
   }
 });
 
+test('event artwork keeps enough pixels for the way each layer is drawn', async () => {
+  const context = vm.createContext({ document: { getElementById: () => null }, URL, Blob, File, setTimeout, clearTimeout });
+  for (const script of [artPacks, filterSource, stripSource, source]) vm.runInContext(script, context);
+  let image;
+  let drawn;
+  context.loadImage = async () => image;
+  context.document.createElement = () => {
+    const canvas = {
+      getContext: () => ({ drawImage: (_, ...rect) => { drawn = rect.slice(0, 4); } }),
+      toBlob: (done) => done({ width: canvas.width, height: canvas.height }),
+    };
+    return canvas;
+  };
+  const png = new File([Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10)], 'a.png', { type: 'image/png' });
+  const prepare = async (kind, [w, h], [W, H]) => {
+    image = { naturalWidth: w, naturalHeight: h };
+    const { width, height } = await context.PublicBooth.prepareArtwork(png, kind, { W, H });
+    return { width, height, from: drawn.map(Math.round) };
+  };
+
+  assert.deepEqual(await prepare('bg', [4032, 3024], [1080, 1920]), { width: 1152, height: 2048, from: [1166, 0, 1701, 3024] });
+  assert.deepEqual(await prepare('bg', [3024, 4032], [1436, 3600]), { width: 1436, height: 3600, from: [708, 0, 1608, 4032] });
+  assert.deepEqual(await prepare('bg', [2400, 3600], [1436, 3600]), { width: 1436, height: 3600, from: [482, 0, 1436, 3600] });
+  assert.deepEqual(await prepare('fg', [4000, 3000], [1080, 1920]), { width: 1152, height: 2048, from: [0, 0, 4000, 3000] });
+});
+
+test('the artwork template marks every place event text prints', async () => {
+  const [branding, guide, config] = await Promise.all(['public/js/branding.js', 'public/js/artwork-guide.js', 'events/example/config.json']
+    .map((file) => fs.readFile(new URL(`../${file}`, import.meta.url), 'utf8')));
+  const event = JSON.parse(config);
+  const marked = (text, ids) => {
+    const rects = [];
+    const g = new Proxy({ fillRect: (...r) => rects.push({ r, colour: g.fillStyle }) },
+      { get: (target, key) => (key in target ? target[key] : () => {}) });
+    const context = { console, structuredClone, document: { body: { classList: { contains: () => false } }, createElement: () => ({ getContext: () => g }) } };
+    for (const name of ['inputTag', 'inputTitle', 'inputSubtitle', 'inputFooter', 'inputDate',
+      'frameStyle', 'accentColor', 'bgScrimToggle', 'accentHex', 'logoUpload', 'bgUpload', 'fgUpload']) context[name] = { addEventListener() {} };
+    vm.createContext(context);
+    for (const script of [artPacks, branding, stripSource, guide]) vm.runInContext(script, context);
+    context.config = structuredClone(event);
+    context.config.strip.text = text;
+    context.ids = ids;
+    vm.runInContext('EVENT = normalizeEvent(config); drawArtworkGuide(EVENT.styles.filter((s) => ids.includes(s.id)))', context);
+    return rects.filter(({ colour }) => colour !== 'rgba(150,150,150,0.55)').map(({ r }) => r.join(' '));
+  };
+  const header = '60 80 960 122';
+  const caption = (marks) => marks.some((mark) => mark.startsWith('60 1591 '));
+
+  assert.deepEqual(marked(undefined, ['3up']), [header, '60 1591 960 80']);
+  assert.deepEqual(marked({ placement: 'bottom' }, ['3up']), ['0 1585 1080 335', header]);
+  const top = marked({}, ['3up']);
+  assert.equal(top[0], '0 0 1080 330');
+  assert.ok(caption(top) && top.length === 2);
+  const photo = marked({ placement: 'photo' }, ['2up', '3up', '4up']);
+  assert.equal(photo[0], '90 978 900 607');
+  assert.equal(photo.length, 3);
+});
+
 test('normalizeConfig rejects invalid values and preserves valid host customisations', () => {
   const cleaned = PublicBooth.normalizeConfig({
     eventName: 'Maya’s Birthday',
@@ -417,14 +475,73 @@ test('party booth Gallery and Wall polling offer sign-in without navigating', as
       BoothDelivery: { pendingPrint: () => false },
       console: { warn: (error) => assert.fail(error) },
       handoffSection: fakeElement(), galleryViewer: fakeElement(), galleryStatus: fakeElement(),
-      galleryRefresh: fakeElement(), state: { activeTab }, jobs,
+      galleryRefresh: fakeElement(), galleryBoard: fakeElement(), galleryCount: fakeElement(),
+      state: { activeTab }, EVENT: { slug: 'example' }, jobs,
     });
     for (const script of scripts) vm.runInContext(script, context);
+    vm.runInContext("gallery.items = [{ id: 'old' }]; wallItems = [{ key: 'old' }];", context);
     await vm.runInContext(`deliveryOutbox = { jobs }; ${refresh}();`, context);
+    assert.equal(vm.runInContext('gallery.items.length + wallItems.length', context), 0);
     assert.equal(byId('deliveryQueueBtn').hidden, false);
     assert.equal(byId('deliveryQueueBtn').textContent, 'Booth signed out');
     assert.equal(byId('boothSignInLink').hidden, false);
     assert.deepEqual([...jobs.values()], [queuedJob]);
+  }
+});
+
+test('the signed-out notice clears once the booth session works again', async () => {
+  const handoff = await fs.readFile(new URL('../public/js/handoff.js', import.meta.url), 'utf8');
+  const elements = new Map();
+  const byKey = (key) => elements.get(key) || elements.set(key, fakeElement()).get(key);
+  const resumes = [];
+  let signedIn = false;
+  const context = vm.createContext({
+    document: {
+      getElementById: byKey, querySelector: byKey,
+      addEventListener: (type, fn) => { if (type === 'visibilitychange') resumes.push(fn); },
+    },
+    window: { addEventListener() {} }, navigator: {},
+    matchMedia: () => ({ addEventListener() {} }),
+    EVENT: { slug: 'example' }, state: {}, handoffSection: fakeElement(),
+    BoothDelivery: {
+      Outbox: class { jobs = new Map(); init() {} retry() {} unblock() {} },
+      transport: { json: async () => { if (!signedIn) throw Object.assign(new Error('signed out'), { status: 401 }); } },
+      pendingPrint: () => false,
+    },
+  });
+  vm.runInContext(handoff, context);
+  await context.initDelivery();
+  await new Promise(setImmediate);
+  assert.equal(byKey('boothSignInLink').hidden, false);
+  signedIn = true;
+  resumes.forEach((fn) => fn());
+  await new Promise(setImmediate);
+  assert.equal(byKey('boothSignInLink').hidden, true);
+  assert.equal(byKey('deliveryQueueBtn').hidden, true);
+});
+
+test('the join page calls a link dead only when the server rejects it', async () => {
+  const page = await fs.readFile(new URL('../public/join.html', import.meta.url), 'utf8');
+  const [, script] = page.match(/<script>([\s\S]*?)<\/script>/);
+  for (const [hash, status, expected] of [
+    ['', undefined, /scan the QR code again/],
+    ['#token', 401, /doesn’t work/],
+    ['#token', 429, /Couldn’t open the booth/],
+    ['#token', undefined, /Couldn’t open the booth/],
+  ]) {
+    const message = fakeElement();
+    const location = { hash, replace: () => assert.fail('must stay on the join page') };
+    vm.runInContext(script, vm.createContext({
+      URLSearchParams, location, history: { replaceState() {} },
+      document: { getElementById: () => message }, window: { addEventListener() {} },
+      fetch: async () => {
+        assert.ok(hash, 'no token to check');
+        if (!status) throw new TypeError('offline');
+        return { status };
+      },
+    }));
+    await new Promise(setImmediate);
+    assert.match(message.textContent, expected, `${hash || 'no token'} ${status}`);
   }
 });
 
@@ -436,9 +553,10 @@ test('the party booth shows the Privacy link only to a signed-out visitor', asyn
     const context = vm.createContext({
       document: { getElementById: byKey, querySelector: byKey, addEventListener() {} },
       window: { addEventListener() {} }, navigator: {},
+      matchMedia: () => ({ addEventListener() {} }),
       EVENT: { slug: 'example' }, state: {}, handoffSection: fakeElement(),
       BoothDelivery: {
-        Outbox: class { init() {} },
+        Outbox: class { init() {} unblock() {} },
         transport: { json: async () => { if (status !== 200) throw Object.assign(new Error('failed'), { status }); } },
         pendingPrint: () => false,
       },
@@ -449,6 +567,52 @@ test('the party booth shows the Privacy link only to a signed-out visitor', asyn
     await new Promise(setImmediate);
     assert.equal(!byKey('.privacy-link').hidden, signedOut, `session check ${status}`);
   }
+});
+
+test('the result screen offers phone saves again after the phone rotates', async () => {
+  const handoff = await fs.readFile(new URL('../public/js/handoff.js', import.meta.url), 'utf8');
+  const elements = new Map();
+  const byKey = (key) => elements.get(key) || elements.set(key, fakeElement()).get(key);
+  let viewport = { width: 1133, height: 700 };
+  const rotations = [];
+  const job = { key: 'guest-1', remoteId: 'remote01', sent: { strip: true }, errors: {}, blobs: {} };
+  const context = vm.createContext({
+    document: { getElementById: byKey, querySelector: byKey, addEventListener() {} },
+    window: { addEventListener() {} }, navigator: {}, location: { origin: 'https://booth.test' },
+    matchMedia: (query) => ({
+      get matches() {
+        return query.split(',').some((part) => {
+          const [, side, px] = part.match(/max-(width|height): (\d+)px/);
+          return viewport[side] <= Number(px);
+        });
+      },
+      addEventListener: (type, fn) => rotations.push(fn),
+    }),
+    EVENT: { slug: 'example' }, state: { sessionToken: job.key, currentDelivery: job },
+    handoffSection: fakeElement(), printer: {}, renderQr() {}, finishPrint() {}, scheduleAutoReset() {},
+    BoothDelivery: {
+      Outbox: class { jobs = new Map(); init() {} retry() { delete job.errors.strip; } unblock() {} },
+      transport: { json: async () => {} },
+      pendingPrint: () => false,
+    },
+  });
+  for (const name of ['doneBtn', 'savedLocallyBtn', 'downloadBtn', 'downloadGifBtn', 'resultTitle',
+    'handoffStatus', 'resultFallback', 'resultNote', 'encodingState', 'gifOutput']) context[name] = byKey(name);
+  vm.runInContext(handoff, context);
+  context.renderQr = () => {};
+  await context.initDelivery();
+  context.updateDeliveryResult(job);
+  assert.equal(byKey('resultFallback').hidden, true);
+  for (const [width, height] of [[390, 844], [844, 390]]) {
+    viewport = { width, height };
+    rotations.forEach((fn) => fn());
+    assert.equal(byKey('resultFallback').hidden, false, `${width}x${height}`);
+  }
+  Object.assign(job, { durableStrip: true, sent: { strip: false }, errors: { strip: { status: 500 } } });
+  context.updateDeliveryResult(job);
+  viewport = { width: 390, height: 844 };
+  rotations.forEach((fn) => fn());
+  assert.equal(byKey('resultFallback').hidden, false, 'queued strip after rotating');
 });
 
 async function openBooth(share, local = new Map(), indexedDB) {
@@ -794,4 +958,404 @@ test('the Privacy link is hidden while leaving would lose a replay or an unsaved
     booth.context.refreshStartBtn();
     assert.equal(booth.el('.privacy-link').hidden, true);
   }
+});
+
+test('a signed-out party booth keeps the event art for every layout', async () => {
+  const scripts = await Promise.all(['branding', 'main'].map(
+    name => fs.readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'),
+  ));
+  let signedIn = true;
+  const context = vm.createContext({
+    document: { body: fakeElement() },
+    window: { addEventListener() {} },
+    AbortController, setTimeout, clearTimeout,
+    URL: { createObjectURL: (blob) => `blob:${blob.label}` },
+    fetch: async (url) => (signedIn ? { ok: true, blob: async () => ({ label: url }) } : { ok: false, status: 401 }),
+    findArtPack: () => null,
+    startSession() {}, resetSession() {}, downloadGif() {}, initGallery() {}, refreshStartBtn() {},
+    initCameraLifecycle() {}, startCamera() {}, preloadGifWorker() {},
+  });
+  for (const id of [
+    'inputTag', 'inputTitle', 'inputSubtitle', 'inputFooter', 'inputDate', 'frameStyle',
+    'accentColor', 'accentHex', 'bgScrimToggle', 'logoUpload', 'bgUpload', 'fgUpload',
+    'startBtn', 'resetBtn', 'downloadBtn', 'downloadGifBtn', 'doneBtn',
+  ]) context[id] = fakeElement();
+  vm.runInContext(scripts[0], context);
+  vm.runInContext(scripts[1].replace(/^init\(\);$/m, ''), context);
+  const layout = { W: 9, H: 16, SIDE_PAD: 0, HEADER_H: 1, PHOTO_H: 4, PHOTO_GAP: 0, FOOTER_H: 3 };
+  context.config = {
+    layout, art: { bg: 'strip-bg.png' },
+    styles: [
+      { id: '3up', art: { fg: 'strip-fg.png' } },
+      { id: '4up', art: { fg: 'art-fg-0.png' } },
+      { id: 'pack', art: { bg: '/art-packs/a.svg', fg: null } },
+    ],
+  };
+  await vm.runInContext('holdArtwork(normalizeEvent(config))', context);
+  signedIn = false;
+  Object.assign(context, {
+    document: { body: fakeElement(), documentElement: fakeElement() }, slots: [], dots: [],
+    stylePicker: { querySelectorAll: () => [] }, state: {},
+    syncPreview() {}, refreshStripResolutionWarning() {},
+  });
+  const urls = context.config.styles.map((style) => {
+    context.applyStyle(style);
+    return [context.state.bgDataUrl, context.state.fgDataUrl];
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(urls)), [
+    ['blob:/event/strip-bg.png', 'blob:/event/strip-fg.png'],
+    ['blob:/event/strip-bg.png', 'blob:/event/art-fg-0.png'],
+    ['/art-packs/a.svg', null],
+  ]);
+});
+
+async function adminFixture() {
+  const admin = await fs.readFile(new URL('../public/js/admin.js', import.meta.url), 'utf8');
+  const elements = new Map();
+  const byId = (id) => elements.get(id) || elements.set(id, fakeElement()).get(id);
+  const fields = Object.fromEntries(['name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame']
+    .map((key) => [key, Object.assign(fakeElement(), { value: key === 'art' ? 'own' : '' })]));
+  const input = Object.assign(fakeElement(), { files: [], value: '' });
+  const remove = fakeElement();
+  const note = fakeElement();
+  const row = Object.assign(fakeElement(), {
+    dataset: { role: 'bg' },
+    querySelector: (query) => ({ input, button: remove, '.art-note': note })[query],
+  });
+  const form = byId('eventSetup');
+  Object.assign(form, { elements: fields, action: '/admin/event', querySelector: () => fakeElement(), querySelectorAll: () => [row] });
+  form.dataset.current = 'party';
+  for (const id of ['eventAccess', 'eventName', 'eventRecords']) byId(id).hidden = false;
+  byId('setupStatus').scrollIntoView = () => {};
+  byId('setupData').textContent = JSON.stringify({ base: {}, baseSlug: 'example', artwork: { bg: 'art-bg-1.png' }, size: { W: 9, H: 16 } });
+  byId('accentChoices').insertBefore = () => {};
+  byId('colourStyles').children = [];
+  byId('templateButtons').children = [fakeElement()];
+  byId('previewLayouts').children = [];
+  const switchForm = byId('switchEvent');
+  switchForm.elements = { target: { value: 'garden' } };
+  const submitButton = fakeElement();
+  const drawn = [];
+  const downloads = [];
+  const revoked = [];
+  const renderer = Object.assign(fakeElement(), {
+    contentWindow: {
+      renderStripPreview: async ({ settings }) => {
+        drawn.push(settings.artwork.bg);
+        return { jpg: {}, styleId: 'a', styles: [{ id: 'a' }] };
+      },
+      prepareArtwork: async () => ({ type: 'image/png' }),
+    },
+  });
+  renderer.addEventListener = (_, loaded) => loaded();
+  let copies = 0;
+  const context = vm.createContext({
+    document: {
+      title: 'Admin — Party',
+      getElementById: byId,
+      documentElement: fakeElement(),
+      body: fakeElement(),
+      createElement: (tag) => (tag === 'iframe' ? renderer : fakeElement()),
+      querySelectorAll: () => [submitButton, input, byId('newEvent')],
+    },
+    PublicBooth: { PRESETS: [], ACCENT_SWATCHES: [] },
+    FormData: class { *[Symbol.iterator]() { for (const [key, field] of Object.entries(fields)) yield [key, field.value]; } },
+    URL: { createObjectURL: () => `blob:${++copies}`, revokeObjectURL: (url) => revoked.push(url) },
+    URLSearchParams,
+    createImageBitmap: async () => ({ width: 9, height: 16 }),
+    location: { search: '', replace() {} },
+    console,
+    fetch: async (url, options) => {
+      if (url === '/admin/event') return { ok: true, json: async () => ({ slug: 'party' }) };
+      if (options?.method === 'PUT') return { ok: true, json: async () => ({ name: 'art-bg-2.png' }) };
+      downloads.push(url);
+      return { ok: true, blob: async () => ({}) };
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const edit = async () => { await form.dispatch('input', { target: {} }); await settle(); };
+
+  return { admin, context, byId, form, input, switchForm, submitButton, settle, edit, downloads, drawn, revoked };
+}
+
+test('the setup preview downloads each saved image once and again only after it is replaced', async () => {
+  const { admin, context, form, input, settle, edit, downloads, drawn, revoked } = await adminFixture();
+  vm.runInContext(admin, context);
+  await settle();
+  await edit();
+  await edit();
+  assert.deepEqual(downloads, ['/admin/artwork/party/art-bg-1.png']);
+  const [first] = drawn;
+  assert.match(first, /^blob:/);
+  assert.ok(drawn.length >= 3 && drawn.every((url) => url === first));
+
+  input.files = [{ name: 'new.png' }];
+  await input.dispatch('change');
+  await form.dispatch('submit');
+  assert.ok(revoked.includes(first));
+  await edit();
+  await edit();
+  assert.deepEqual(downloads, ['/admin/artwork/party/art-bg-1.png', '/admin/artwork/party/art-bg-2.png']);
+  assert.match(drawn.at(-1), /^blob:/);
+  assert.notEqual(drawn.at(-1), first);
+});
+
+test('when artwork upload fails after creation, sharing and retry both use the new event', async () => {
+  const { admin, context, byId, form, input, settle } = await adminFixture();
+  const first = 'https://example.test/e#first';
+  const second = { slug: 'garden', name: 'Garden', link: 'https://example.test/e#second', code: '2222-3333-4444' };
+  const posts = [], uploads = [], copied = [];
+  form.dataset.organiser = '';
+  byId('eventLink').value = first;
+  byId('eventName').textContent = 'Party';
+  context.PublicBooth.PRESETS.push({ id: 'paper', theme: 'light', accent: '#123456', paperColor: '#ffffff', frame: 'minimal' });
+  context.QRCode = function (node, options) { node.encoded = options.text; };
+  context.QRCode.CorrectLevel = { M: 0 };
+  context.navigator = { clipboard: { writeText: async text => copied.push(text) } };
+  context.confirm = () => true;
+  const original = context.fetch;
+  let finishCreate;
+  context.fetch = async (url, options) => {
+    if (url === '/admin/event') {
+      const { action, current } = JSON.parse(options.body);
+      posts.push([action, current]);
+      if (action === 'create') await new Promise(resolve => { finishCreate = resolve; });
+      if (action === 'replaceLink') return { ok: false, status: 409, json: async () => ({ error: 'Busy.' }) };
+      return { ok: true, json: async () => second };
+    }
+    if (options?.method === 'PUT') {
+      uploads.push(url);
+      if (uploads.length === 1) return { ok: false, json: async () => ({ error: 'Storage full.' }) };
+    }
+    return original(url, options);
+  };
+  vm.runInContext(admin, context);
+  vm.runInContext(await fs.readFile(new URL('../public/js/event-link.js', import.meta.url), 'utf8'), context);
+  await settle();
+  assert.equal(byId('eventQr').encoded, first);
+  await byId('newEvent').click();
+  form.elements.name.value = second.name;
+  input.files = [{ name: 'new.png' }];
+  await input.dispatch('change');
+  const saving = form.dispatch('submit');
+  const hiddenDuringSave = byId('eventAccess').hidden;
+  await byId('copyLink').click();
+  await byId('replaceLink').click();
+  finishCreate();
+  await saving;
+  await byId('copyLink').click();
+  assert.deepEqual(copied, [second.link]);
+  assert.equal(hiddenDuringSave, true);
+  assert.equal(byId('eventAccess').hidden, false);
+  assert.equal(byId('eventQr').encoded, second.link);
+  assert.equal(byId('eventLink').value, second.link);
+  assert.equal(byId('eventName').textContent, second.name);
+  assert.equal(byId('boothName').textContent, second.name);
+  assert.equal(byId('eventRecords').hidden, true);
+  assert.equal(byId('boothCode').textContent, second.code);
+  assert.match(byId('setupStatus').textContent, /created.*artwork.*retry/i);
+  await byId('replaceLink').click();
+  assert.equal(byId('eventRecords').hidden, true);
+  await form.dispatch('submit');
+  assert.deepEqual(posts, [['create', 'party'], ['replaceLink', 'garden'], ['edit', 'garden']]);
+  assert.deepEqual(uploads, ['/admin/artwork/garden/bg', '/admin/artwork/garden/bg']);
+});
+
+for (const action of ['switch', 'replaceLink']) {
+  test(`event setup action ${action} locks the page through navigation`, async () => {
+    const { admin, context, byId, form, switchForm, submitButton } = await adminFixture();
+    const posts = [], navigation = [];
+    const fetch = context.fetch;
+    let finish;
+    form.dataset.organiser = '';
+    context.confirm = () => true;
+    context.location.replace = (url) => navigation.push(url);
+    context.fetch = async (url, options) => {
+      if (url !== '/admin/event') return fetch(url, options);
+      const data = JSON.parse(options.body);
+      posts.push(data);
+      if (data.action === action) await new Promise(resolve => { finish = resolve; });
+      return { ok: true, json: async () => action === 'switch'
+        ? { slug: 'garden', name: 'Garden' }
+        : { slug: 'party', name: 'Party', link: 'https://example.test/e#new' } };
+    };
+    vm.runInContext(admin, context);
+    const saving = action === 'switch'
+      ? switchForm.dispatch('submit', { target: switchForm })
+      : byId('replaceLink').click();
+    assert.equal(submitButton.disabled, true);
+    assert.equal(byId('eventAccess').hidden, true);
+    await form.dispatch('submit');
+    finish();
+    await saving;
+    assert.deepEqual(navigation, ['/admin?saved=' + action]);
+    assert.equal(submitButton.disabled, true);
+    assert.equal(form.dataset.current, 'party');
+    for (const id of ['eventName', 'eventRecords', 'eventAccess']) assert.equal(byId(id).hidden, true);
+    await form.dispatch('submit');
+    assert.deepEqual(posts, [action === 'switch'
+      ? { action, current: 'party', target: 'garden' }
+      : { action, current: 'party' }]);
+  });
+}
+
+for (const [label, status, stale, restore] of [
+  ['invalid', 400, false, true],
+  ['forbidden', 403, false, true],
+  ['busy', 409, false, true],
+  ['oversized', 413, false, true],
+  ['unsupported', 415, false, true],
+  ['stale', 409, true, false],
+]) {
+  test(`event setup after ${label}: previous controls stay ${restore ? 'visible' : 'hidden'}`, async () => {
+    const { admin, context, byId, form, submitButton } = await adminFixture();
+    const fetch = context.fetch;
+    form.dataset.organiser = '';
+    form.elements.name.value = 'Party';
+    context.PublicBooth.PRESETS.push({ id: 'paper', theme: 'light', accent: '#123456', paperColor: '#ffffff', frame: 'minimal' });
+    let posted;
+    context.fetch = async (url, options) => {
+      if (url !== '/admin/event') return fetch(url, options);
+      posted = JSON.parse(options.body);
+      return { ok: false, status, json: async () => ({ error: 'Save failed.', ...(stale && { stale }) }) };
+    };
+    vm.runInContext(admin, context);
+    await byId('newEvent').click();
+    form.elements.name.value = 'Garden';
+    await form.dispatch('submit');
+    assert.equal(posted.action, 'create');
+    assert.equal(posted.current, 'party');
+    assert.equal(byId('eventRecords').hidden, !restore);
+    assert.equal(byId('eventAccess').hidden, !restore);
+    assert.equal(byId('eventName').hidden, !restore);
+    assert.equal(context.document.title, restore ? 'Admin — Party' : 'Admin');
+    assert.equal(submitButton.disabled, !restore);
+    if (restore) {
+      await byId('newEvent').click();
+      assert.equal(form.elements.name.value, 'Party');
+      assert.equal(byId('eventAccess').hidden, false);
+    }
+  });
+}
+
+for (const failure of ['lost response', 'server failure']) {
+  test(`event setup retries after a ${failure} with the same draft and artwork`, async () => {
+    const { admin, context, byId, form, input, submitButton, settle } = await adminFixture();
+    const fetch = context.fetch;
+    const posts = [], uploads = [], navigation = [];
+    const setupStatus = byId('setupStatus');
+    const bitmap = context.createImageBitmap;
+    let failRead, retryProgress;
+    context.createImageBitmap = (file) => file.name === 'unreadable.png'
+      ? new Promise((_, reject) => { failRead = reject; })
+      : bitmap(file);
+    form.dataset.organiser = '';
+    context.PublicBooth.PRESETS.push({ id: 'paper', theme: 'light', accent: '#123456', paperColor: '#ffffff', frame: 'minimal' });
+    context.location.replace = (url) => navigation.push(url);
+    context.fetch = async (url, options) => {
+      if (url === '/admin/event') {
+        posts.push(JSON.parse(options.body));
+        if (posts.length === 1) {
+          if (failure === 'lost response') throw new Error('Connection lost.');
+          return { ok: false, status: 500, json: async () => ({ error: 'Server error.' }) };
+        }
+        if (posts.length === 2) {
+          retryProgress = setupStatus.textContent;
+          return { ok: false, status: 409, json: async () => ({ error: 'Busy.' }) };
+        }
+        return { ok: true, json: async () => ({ slug: 'garden' }) };
+      }
+      if (options?.method === 'PUT') uploads.push([url, options.body.type]);
+      return fetch(url, options);
+    };
+    vm.runInContext(admin, context);
+    await byId('newEvent').click();
+    form.elements.name.value = 'Garden';
+    input.files = [{ name: 'garden.png' }];
+    await input.dispatch('change');
+    await form.dispatch('submit');
+    assert.equal(submitButton.disabled, false);
+    assert.match(setupStatus.textContent, /try again.*reload/i);
+    await form.dispatch('input', { target: form.elements.name });
+    assert.match(setupStatus.textContent, /reload/i);
+    input.files = [{ name: 'unreadable.png' }];
+    const reading = input.dispatch('change');
+    await settle();
+    await form.dispatch('submit');
+    assert.equal(posts.length, 1);
+    assert.match(setupStatus.textContent, /still reading.*reload/i);
+    failRead(new Error('Cannot read image.'));
+    await reading;
+    assert.match(setupStatus.textContent, /reload/i);
+    await form.dispatch('submit');
+    assert.equal(submitButton.disabled, false);
+    assert.match(retryProgress, /saving.*reload/i);
+    assert.match(setupStatus.textContent, /busy.*reload/i);
+    await form.dispatch('input', { target: form.elements.name });
+    assert.match(setupStatus.textContent, /busy.*reload/i);
+    for (const id of ['eventName', 'eventRecords', 'eventAccess']) assert.equal(byId(id).hidden, true);
+    assert.equal(context.document.title, 'Admin');
+    await form.dispatch('submit');
+    assert.deepEqual(posts.map(({ action, current, name }) => [action, current, name]), [
+      ['create', 'party', 'Garden'], ['create', 'party', 'Garden'], ['create', 'party', 'Garden'],
+    ]);
+    assert.deepEqual(uploads, [['/admin/artwork/garden/bg', 'image/png']]);
+    assert.deepEqual(navigation, ['/admin?saved=create']);
+    assert.equal(submitButton.disabled, true);
+  });
+}
+
+for (const [label, code, error, stale] of [
+  ['busy', 409, 'Another change is saving. Try again in a moment.', false],
+  ['stale', 409, 'Your events changed. Reload this page.', true],
+  ['server failure', 500, 'Server error.', false],
+  ['lost response', null, '', false],
+]) {
+  test(`Replace link shows progress and reports a ${label} outcome in view`, async () => {
+    const { admin, context, byId, form, submitButton } = await adminFixture();
+    const fetch = context.fetch;
+    const setupStatus = byId('setupStatus');
+    const linkStatus = byId('linkStatus');
+    const scrolled = [];
+    let focused = false;
+    byId('replaceLink').focus = () => { focused = true; };
+    setupStatus.scrollIntoView = () => scrolled.push(setupStatus.textContent);
+    form.dataset.organiser = '';
+    context.confirm = () => true;
+    let finish;
+    context.fetch = async (url, options) => {
+      if (url !== '/admin/event') return fetch(url, options);
+      await new Promise(resolve => { finish = resolve; });
+      if (code === null) throw new Error('Connection lost.');
+      return { ok: false, status: code, json: async () => ({ error, stale }) };
+    };
+    vm.runInContext(admin, context);
+    const saving = byId('replaceLink').click();
+    assert.equal(byId('eventAccess').hidden, true);
+    finish();
+    await saving;
+    assert.match(scrolled[0], /replacing.*link/i);
+    if (label === 'busy') {
+      assert.equal(byId('eventAccess').hidden, false);
+      assert.equal(linkStatus.textContent, `Link wasn’t replaced. ${error}`);
+      assert.equal(focused, true);
+      assert.equal(submitButton.disabled, false);
+    } else {
+      assert.equal(byId('eventAccess').hidden, true);
+      assert.match(scrolled.at(-1), /reload/i);
+      assert.equal(submitButton.disabled, stale);
+      await form.dispatch('input', { target: form.elements.name });
+      assert.match(setupStatus.textContent, /reload/i);
+    }
+  });
+}
+
+test('Replace link confirms success beside the refreshed link', async () => {
+  const { admin, context, byId, form } = await adminFixture();
+  form.dataset.organiser = '';
+  context.location.search = '?saved=replaceLink';
+  context.history = { replaceState() {} };
+  vm.runInContext(admin, context);
+  assert.equal(byId('eventAccess').hidden, false);
+  assert.match(byId('linkStatus').textContent, /link replaced/i);
 });

@@ -12,8 +12,10 @@ let STYLE = null;
 async function loadEvent() {
   const r = await fetch('/event/config.json', { cache: 'no-cache' });
   if (!r.ok) throw Object.assign(new Error(`event config fetch failed: ${r.status}`), { status: r.status });
-  const cfg = await r.json();
+  return normalizeEvent(await r.json());
+}
 
+function normalizeEvent(cfg) {
   const list = cfg.styles?.length ? cfg.styles : [{ id: 'default', label: '' }];
   cfg.styles = list.map((s) => {
     const L = { ...cfg.layout, ...s.layout };

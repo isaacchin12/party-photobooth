@@ -116,8 +116,9 @@ test('the kiosk reports memory-only prints and offers only guest downloads', asy
     jobs: new Map([
       ['in-memory', { key: 'in-memory', eventSlug: 'example', sent: { strip: true }, errors: {}, storageError: 'Quota exceeded',
         blobs: { strip: blob('strip'), gif: blob('gif'), print: blob('paper') } }],
-      ['other', { key: 'other', eventSlug: 'other-event', sent: {}, errors: {}, durableStrip: true,
+      ['saved', { key: 'saved', eventSlug: 'example', sent: {}, errors: {}, durableStrip: true,
         blobs: { strip: blob('strip'), print: blob('paper') } }],
+      ['other', { key: 'other', eventSlug: 'other-event', sent: {}, errors: {}, blobs: { strip: blob('private') } }],
     ]),
   });
   vm.runInContext(deliverySource, kiosk);
@@ -235,6 +236,26 @@ test('an upload rejected with 401 retries the same session with refreshed creden
   assert.equal(job.sent.strip, true);
 });
 
+test('signing in again resumes event mismatches but not other permanent failures', async (t) => {
+  const h = fixture(t);
+  const create = h.network.create;
+  let signedIn = false;
+  h.network.create = async (job) => {
+    if (job.key === 'oversized') throw httpError(413);
+    if (!signedIn) throw httpError(409);
+    return create(job);
+  };
+  await h.outbox.add(input('switched'));
+  await h.outbox.add(input('oversized'));
+  h.connect();
+  await until(() => h.saved.get('oversized')?.errors.strip);
+  assert.equal(h.saved.get('switched').errors.strip.permanent, true);
+  signedIn = true;
+  await h.outbox.unblock();
+  await until(() => !h.saved.has('switched'));
+  assert.equal(h.saved.get('oversized').errors.strip.status, 413);
+});
+
 test('storage failure never labels an undelivered strip as durable', async (t) => {
   const h = fixture(t, { store: { put: async () => { throw new Error('Quota exceeded'); } } });
   const job = await h.outbox.add(input('quota-failure'));
@@ -289,4 +310,29 @@ test('permanently rejected replay is marked unavailable but retained for local s
   assert.equal(job.gifState, 'unavailable');
   assert.ok(h.saved.has(job.key));
   assert.equal(await h.saved.get(job.key).blobs.gif.text(), 'big GIF');
+});
+
+test('switching events leaves queued files untouched and returning retries a mismatched creation', async (t) => {
+  const h = fixture(t);
+  const create = h.network.create;
+  h.network.create = async () => { throw httpError(409); };
+  await h.outbox.add(input('first'));
+  h.connect();
+  await until(() => h.saved.get('first').errors.strip);
+  h.outbox.close();
+  const before = structuredClone(h.saved.get('first'));
+  h.network.create = create;
+  const reopen = async (eventSlug) => {
+    const box = new Outbox({ eventSlug, store: h.store, network: h.network, online: () => true });
+    t.after(() => box.close());
+    await box.init();
+    return box;
+  };
+  const second = await reopen('second');
+  assert.equal(second.jobs.size, 0);
+  assert.deepEqual(h.saved.get('first'), before);
+  assert.deepEqual(h.calls, []);
+  await reopen('example');
+  await until(() => !h.saved.has('first'));
+  assert.deepEqual(h.calls, [['create', 'first'], ['strip.jpg', 'first'], ['thumb.jpg', 'first']]);
 });

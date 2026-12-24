@@ -1,4 +1,4 @@
-// ============ App tabs and the public photo board ============
+// ============ App tabs and the event photo board ============
 const gallery = {
   items: [],
   loaded: false,
@@ -58,20 +58,35 @@ function setGalleryStatus(message) {
   galleryStatus.hidden = !message;
 }
 
+// A device can lose access or join another event in a different tab.
+function clearEventPhotos() {
+  gallery.items = [];
+  gallery.deferredItems = null;
+  gallery.loaded = false;
+  galleryBoard.replaceChildren();
+  galleryCount.textContent = '';
+  if (galleryViewer.open) galleryViewer.close();
+  wallItems = [];
+  wallBoard.replaceChildren();
+  wallCount.textContent = '';
+  showBoothSignIn();
+}
+
 async function refreshGallery() {
-  if (state.activeTab !== 'gallery' || document.hidden || galleryViewer.open) return;
+  if (!EVENT || state.activeTab !== 'gallery' || document.hidden) return;
   if (gallery.request) return gallery.request;
   galleryRefresh.disabled = true;
   if (!gallery.loaded) setGalleryStatus('Loading the photo board…');
   gallery.request = (async () => {
     try {
-      const response = await fetch('/api/gallery', { cache: 'no-store' });
+      const response = await fetch('/api/gallery', { cache: 'no-store', headers: { 'X-Event-Slug': EVENT.slug } });
       if (response.status === 401) {
-        showBoothSignIn();
-        setGalleryStatus('Booth signed out. Sign in to refresh the photo board.');
+        clearEventPhotos();
+        setGalleryStatus('Booth signed out. Open your event link again, or sign in on the booth device.');
         return;
       }
       if (!response.ok) throw new Error(`Gallery request failed: ${response.status}`);
+      if (boothSignedOut) void checkBoothSession();
       const { items, retentionDays } = await response.json();
       galleryRetention.hidden = !retentionDays;
       galleryRetention.textContent = retentionDays

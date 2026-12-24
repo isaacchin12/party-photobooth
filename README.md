@@ -103,13 +103,17 @@ These steps are for the server operator. For Google accounts, see [organiser set
 
 In **Event setup**, choose **New event** to start a separate gallery, or edit the active event to keep its photos. Enter the name and date, pick a colour style, then adjust the light or dark theme, accent and paper colour. **Event artwork** reuses the base folder’s images or built-in pack. Choose **Solid colour** to ignore them and print the event name on the paper colour.
 
+A preview beside the form draws the strip with the booth's own code, so it matches the exported strip. Choose **Your own artwork** to upload a background (JPEG, PNG or WebP) that sits behind the photos, and optionally a transparent PNG or WebP overlay on top. Download a template there (one per layout, or all layouts together) to see where photos and text go. Make each the size the form shows (1080 × 1920 px for the example event); a background of another shape is cropped from the centre and an overlay is stretched. Each uploaded file can be up to 20 MB. Artwork belongs to that one event and counts toward its [storage quota](#upload-limits), and toward an organiser's [storage limit](#limits-and-deletion). It is kept until you replace or remove it, and the photo clean-up does not delete it. Booths pick up a change when reloaded.
+
 Save changes and reload the booth. After creating or switching events, sign in again at `/booth/login`. Wait for uploads to finish before switching. Among the operator's events, only the active event's gallery, QR links and downloads are available. Use **Saved events** and **Switch event** to return to an earlier party.
 
-The server saves settings and the active selection in `DATA_DIR/.events/<EVENT>.json`. Each base folder has its own list of events. Keep that file with the session directories when moving the booth. The original files under `events/` stay unchanged.
+If setup offers a retry after an unconfirmed save, it keeps your draft and selected artwork. Reload `/admin` if setup says the selected event changed.
+
+The server saves settings and the active selection in `DATA_DIR/.events/<EVENT>.json`. Each base folder has its own list of events. Uploaded artwork is saved in `DATA_DIR/<event-slug>/.art/`. Keep the settings file, the session directories and the artwork together when moving the booth. The original files under `events/` stay unchanged.
 
 ### Let organisers sign in with Google
 
-With Google sign-in on, anyone with a Google account can open `/admin`, choose **Sign in with Google**, and create their own events. There is no invite list. Each organiser can list and export their own events' server-stored photos in `/admin`. All their events stay available to booths, and **Saved events** only changes which event the organiser page shows. Organiser events start from the base folder's layout and artwork, the same as events created with the admin token.
+With Google sign-in on, anyone with a Google account can choose **Sign in with Google** on the homepage or at `/admin` and create their own events. There is no invite list. Each organiser can list and export their own events' server-stored photos in `/admin`. All their events stay available to booths, and **Saved events** only changes which event the organiser page shows. Organiser events start from the base folder's layout and artwork, the same as events created with the admin token.
 
 The admin token remains the server operator's sign-in. The operator can manage their own events and see the combined account, photo and storage totals for Google organisers.
 
@@ -135,7 +139,7 @@ Set all three variables to enable Google sign-in. Setting either Google credenti
 | --- | --- |
 | `GOOGLE_CLIENT_ID` | The client ID from step 4 |
 | `GOOGLE_CLIENT_SECRET` | The client secret from step 4 |
-| `BASE_URL` | The server's public origin, such as `http://localhost:8000` or `https://<your-app>.up.railway.app`. Use the scheme and host, with the port if needed. The callback built from this origin must match a registered redirect URI. An `https://` origin also marks cookies `Secure`. |
+| `BASE_URL` | The server's public origin, such as `http://localhost:8000` or `https://<your-app>.up.railway.app`. Use the scheme and host, with the port if needed. The server uses this origin for event links and the Google callback. The callback must match a registered redirect URI. An `https://` origin also marks cookies `Secure`. |
 
 ```bash
 export GOOGLE_CLIENT_ID="<client id>"
@@ -150,7 +154,15 @@ On Railway, set the same variables with `railway variables --set "GOOGLE_CLIENT_
 
 #### Booths for organiser events
 
-The organiser page shows a booth code for the selected event. On the booth iPad, open `/booth/login` and enter that code. The booth then takes photos for that event only, and its Gallery and wall show only that event. Anyone with an event's booth code can add photos to it. See [delivery recovery](#delivery-recovery-limits) if the booth asks you to sign in again.
+Create or select an event in `/admin`. Use **Copy link** to send its event link to guests, or show them the QR code. Anyone with either can take photos and browse that event’s Gallery and wall without a Google account. On a phone, guests can save their strip and GIF from the **Save your photos** result screen.
+
+If setup confirms that the event was created but the artwork failed to upload, you can share the new link and select **Save changes** to retry the artwork.
+
+Share the entire URL, including the part after `#`. The browser removes that part from the address bar and sends the secret in a POST body so it stays out of request URLs and referrers. Keep request bodies out of proxy logs.
+
+**Replace link** invalidates the previous event link and QR code and signs out devices that used them. Once the page confirms the replacement, share the new link with guests. If the page cannot confirm the replacement, reload `/admin` to check the current link before sharing. Individual photo links and downloaded copies remain available. Uploads already authorised for a session can finish.
+
+For a dedicated iPad, enter the event’s 12-character booth code at `/booth/login`. The code gives the same event access and keeps working when the link changes. See [delivery recovery](#delivery-recovery-limits) if the booth asks you to sign in again.
 
 #### Limits and deletion
 
@@ -167,7 +179,7 @@ The server deletes expired sessions at startup and during periodic maintenance. 
 
 Deletion is irreversible and runs whether or not anyone has downloaded the photos. Keep retention on when using Google sign-in so expired sessions free up quota. On a server without Google sign-in, set `RETENTION_DAYS=0` before a party if you need to disable automatic deletion.
 
-The server keeps each organiser's email and events in `DATA_DIR/.organisers/<id>.json`, where the ID is derived from the Google account ID. Organiser photos are stored in `DATA_DIR/<event-slug>/` like any other event. `DATA_DIR/.booth-secret` signs the booth codes and organiser booth sign-ins. Keep it with the data. Deleting it changes every booth code and signs out every organiser booth.
+The server keeps each organiser's email and events in `DATA_DIR/.organisers/<id>.json`, where the ID is derived from the Google account ID. Organiser photos are stored in `DATA_DIR/<event-slug>/` like any other event. `DATA_DIR/.booth-secret` signs the event links, booth codes and organiser booth sign-ins. Keep it with the data. Deleting it changes every event link and booth code and signs out every organiser booth.
 
 ### Using custom artwork and layouts
 
@@ -214,7 +226,7 @@ Review the [retention settings](#limits-and-deletion) before the party.
 
 #### Booth credentials and HTTPS
 
-Use a different random `BOOTH_TOKEN` and `ADMIN_TOKEN`. Set up each capture device at `/booth/login` before the event. Booth sign-in lasts up to seven days and applies to the event selected by the operator token or organiser code at sign-in. Keep booth and write tokens on capture devices. With `BOOTH_TOKEN` unset, only organiser booth codes work if Google sign-in is enabled. When both sign-in methods are off, `/booth/login` returns `404` and uploads are disabled. API clients use the credentials described in the [session API](CLAUDE.md#qr-handoff-flow).
+Use a different random `BOOTH_TOKEN` and `ADMIN_TOKEN`. Before an operator event, enter `BOOTH_TOKEN` at `/booth/login` on each capture device. Booth sign-in lasts up to seven days and applies to a single event. Keep booth and write tokens on capture devices. With `BOOTH_TOKEN` unset, organiser booths can still [join by event link or code](#booths-for-organiser-events) if Google sign-in is enabled. When `BOOTH_TOKEN` is unset and Google sign-in is off, `/booth/login` returns `404` and uploads are disabled. API clients use the credentials described in the [session API](CLAUDE.md#qr-handoff-flow).
 
 Serve public deployments over HTTPS and set `SECURE_COOKIES=1`. Use plain HTTP on localhost for development. If a reverse proxy overwrites inbound `X-Forwarded-For` with exactly one verified client IP and `X-Forwarded-Proto` with the actual scheme, set `TRUSTED_PROXY_IPS` to its immediate source IP or a comma-separated list of exact proxy IPs. Otherwise keep it unset. The server then attributes requests to the socket peer and uses `SECURE_COOKIES=1` to mark cookies Secure. Restrict direct access to the app server behind the proxy.
 
@@ -222,7 +234,7 @@ Serve public deployments over HTTPS and set `SECURE_COOKIES=1`. Use plain HTTP o
 
 Run one server process per data volume. The storage quota covers each event separately, including temporary files from active uploads. Google organisers also have [their own limits](#limits-and-deletion) across their events. Size it for the expected number of sessions and the combined size of the strip, thumbnail, and replay. Leave room on the volume for other events, legacy sessions, and filesystem overhead. Maintenance releases pending slots for sessions still waiting for a strip after `PENDING_SESSION_MS`. The regular retention policy governs when their directories are removed. The server returns `507` when a write would exceed the storage, session count, or pending session limit.
 
-New organiser sessions and uploads also return `507` if they would leave less than `ORGANISER_DISK_RESERVE_BYTES` free on the data volume. Operator booths can use the reserved space. Each organiser can hold up to two concurrent photo writes across their events, or one if the server has fewer than three write slots.
+New organiser sessions and uploads also return `507` if they would leave less than `ORGANISER_DISK_RESERVE_BYTES` free on the data volume. Operator booths can use the reserved space. Each organiser can hold up to `MAX_ORGANISER_WRITES` concurrent photo or artwork writes across their events. When the server has more than one write slot, a single organiser can use at most `MAX_CONCURRENT_WRITES - 1` slots. Artwork changes are also limited to 2 at once per organiser and 8 across the server, because each image is held in memory.
 
 | Environment variable | Default |
 | --- | --- |
@@ -232,10 +244,11 @@ New organiser sessions and uploads also return `507` if they would leave less th
 | `MAX_SESSIONS` | 4,096 session directories per event |
 | `MAX_PENDING_SESSIONS` | 128 sessions waiting for a strip |
 | `PENDING_SESSION_MS` | 86,400,000 ms |
-| `MAX_CONCURRENT_WRITES` | 8 active writes |
+| `MAX_CONCURRENT_WRITES` | 32 active writes |
+| `MAX_ORGANISER_WRITES` | 12 active writes per organiser |
 | `WRITE_TIMEOUT_MS` | 300,000 ms to send a write request |
 | `WRITE_REQUESTS_PER_MINUTE` | 600 authorized writes across the server |
-| `IP_WRITE_REQUESTS_PER_MINUTE` | 120 authorized writes and a separate allowance of 120 rejected writes per client IP |
+| `IP_WRITE_REQUESTS_PER_MINUTE` | 300 authorized writes per client IP, with a separate allowance for rejected writes of 120, or this value if lower |
 
 ### Getting all the photos afterwards
 
@@ -247,7 +260,7 @@ Open `/admin` and sign in with `ADMIN_TOKEN`, or with Google for an organiser's 
 
 Enter the token in the sign-in form or use the bearer header shown below. Remove any `?token=` bookmarks from older versions.
 
-If a print upload is stuck, open `/admin` in another tab of the same browser on the booth device. **Print recovery** lists pending print JPEGs saved there, including jobs from other events. If local storage failed, keep the booth tab open and use **Retry delivery** in **Photo delivery**. Once storage works again, refresh the admin page to see any prints still queued.
+If a print upload is stuck, open `/admin` in another tab of the same browser on the booth device. A **Print recovery** section appears there, listing pending print JPEGs saved in that browser for the event selected in `/admin`. Switch to the event that took the photos to see its prints. If local storage failed, keep the booth tab open and use **Retry delivery** in **Photo delivery**. Once storage works again, refresh the admin page to see any prints still queued.
 
 #### From the command line
 
@@ -298,7 +311,7 @@ Anyone holding `ADMIN_TOKEN` can change events and download every photo from the
 
 Keep the booth open or return to it to resume uploads; iPad background execution is not guaranteed. Delivery recovery handles reloads after the app has loaded, not offline cold starts. Clearing website data can delete undelivered photos, and persistent browser storage is best effort. Completed GIF files survive reload, while raw replay frames do not, so reloading mid-encode keeps the strip and marks the replay unavailable. Jobs from another event stay local until the booth loads that event again.
 
-If the booth shows **Booth signed out**, open the notice and follow **Sign in to booth**. When the booth detects an expired organiser sign-in while loading, it opens sign-in directly. Use the original event's booth code or operator token to resume that event's saved jobs.
+If the booth shows **Booth signed out**, guests open their event link again. On a booth iPad, open the notice and follow **Booth iPad sign-in**. On a shared server, reopening the homepage after sign-in expires shows instructions for joining a party. Open the original event’s current link or use its booth code or operator token to resume saved jobs. The booth lists only its current event’s pending files. For print files, see [print recovery in the browser](#from-the-browser).
 
 The guest phone page matches the event theme, places save controls above the strip, and polls for a late GIF for up to two minutes. **Check again** resumes polling. Native sharing prepares the file before the tap, and cancelling the share sheet does not trigger a fallback download.
 
@@ -306,7 +319,7 @@ The guest phone page matches the event theme, places save controls above the str
 
 In party mode, guest photo links are public and read-only. Anyone with the link can view that session's photos without signing in.
 
-The Gallery tab lists saved photo strips for the event the booth is showing, including links to full photos, GIFs and guest download pages. Visitors can browse the operator's active event without signing in. Browsing an organiser event's Gallery requires that event's booth sign-in.
+The Gallery tab lists saved photo strips for the event the booth is showing, including links to full photos, GIFs and guest download pages. With Google sign-in enabled, the Gallery, wall, and booth configuration and artwork under `/event/` require a booth sign-in for that event. This includes the operator’s event. Without Google sign-in, visitors can browse the operator’s active event without signing in.
 
 Bulk downloads require [organiser access](#getting-all-the-photos-afterwards).
 
@@ -322,12 +335,16 @@ party-photobooth/
 ├── THIRD_PARTY_NOTICES.md  # Licences for the vendored gif.js, qrcodejs and fonts
 ├── server.js               # Party-mode upload, guest handoff, and admin server (node:http only)
 ├── server-access.js        # Server credentials, trusted proxy handling, and rate counters
-├── server-events.js        # Saved event settings: validation, storage, and config overrides
+├── server-artwork.js       # Organiser strip artwork: type and size checks, stored names
+├── server-events.js        # Saved event settings: validation and storage
 ├── server-google.js        # Google sign-in for organisers (OpenID Connect, no dependencies)
 ├── public/                 # Static booth app (only directory needed for static hosting)
 │   ├── index.html          # Free on-device public booth (plain static files, no server needed)
-│   ├── party.html          # Party-mode booth served at / by server.js (QR handoff + gallery)
+│   ├── party.html          # Party-mode booth (QR handoff + gallery)
+│   ├── home.html           # Served at / with Google sign-in when there is no booth sign-in
+│   ├── join.html           # Opens an event link and signs the device in
 │   ├── privacy.html        # Privacy policy for the author's deployments
+│   ├── strip-preview.html  # Off-screen strip renderer for the /admin preview and templates
 │   ├── art-packs/          # Shared SVG backgrounds and sticker overlays
 │   ├── css/
 │   │   ├── theme.css       # Shared fonts, colours and controls
@@ -335,7 +352,7 @@ party-photobooth/
 │   │   ├── public.css      # On-device host customisation dialog
 │   │   ├── guest.css       # Party-mode guest download page
 │   │   └── account.css     # Sign-in, admin and privacy policy pages
-│   ├── js/                 # Plain <script> files, no bundler, loaded in order:
+│   ├── js/                 # No bundler. Plain <script> files loaded in order, except the two ES modules:
 │   │   ├── state.js        #   shared state object and DOM refs
 │   │   ├── art-packs.js    #   shared pack catalogue
 │   │   ├── branding.js     #   event config loader, strip geometry, branding handlers
@@ -353,6 +370,10 @@ party-photobooth/
 │   │   ├── gallery.js      #   party-mode tabs, photo board, replay viewer, download QR
 │   │   ├── guest.js        #   party-mode mobile guest save page
 │   │   ├── admin.js        #   organiser page: event setup form and saved events
+│   │   ├── artwork-guide.js #  draws the downloadable artwork templates
+│   │   ├── event-config.js #   ES module: saved settings over the base config (the server uses it too)
+│   │   ├── strip-preview.js #  ES module: runs inside strip-preview.html
+│   │   ├── event-link.js   #   /admin only: copy, replace and QR code for the event link
 │   │   └── main.js         #   party-mode listeners and init
 │   └── vendor/             # gif.js, gif.worker.js, qrcode.min.js, self-hosted fonts
 ├── events/
