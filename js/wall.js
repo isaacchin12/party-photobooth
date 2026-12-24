@@ -15,9 +15,10 @@ let wallDirty = false;      // fetched while hidden; render on the way back
 
 async function refreshWall() {
   try {
-    const r = await fetch('/api/wall', { cache: 'no-store' });
-    if (r.status === 401) showBoothSignIn();
+    const r = await fetch('/api/wall', { cache: 'no-store', headers: { 'X-Event-Slug': EVENT.slug } });
+    if (r.status === 401) clearEventPhotos();
     if (!r.ok) return;
+    if (boothSignedOut) void checkBoothSession();
     const { items } = await r.json();
     const changed = items.length !== wallItems.length
       || items.some((it, i) => it.key !== wallItems[i]?.key);

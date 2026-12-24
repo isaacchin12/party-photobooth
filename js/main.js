@@ -17,6 +17,25 @@ window.addEventListener('beforeunload', (e) => {
   }
 });
 
+// Event artwork can be deleted or become unreadable (sign-in expiry) while this
+// booth is open, so keep a copy of what was loaded.
+async function holdArtwork({ styles }) {
+  const held = new Map();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  await Promise.all(styles.flatMap(({ art }) => ['bg', 'fg'].map(async (role) => {
+    const url = resolveArtUrl(art?.[role]);
+    if (!url?.startsWith('/event/')) return;
+    if (!held.has(url)) {
+      held.set(url, fetch(url, { signal: controller.signal })
+        .then(async (r) => (r.ok ? URL.createObjectURL(await r.blob()) : url))
+        .catch(() => url));
+    }
+    art[role] = await held.get(url);
+  })));
+  clearTimeout(timer);
+}
+
 // ============ Init ============
 // The event config has to land before anything reads branding or layout.
 // The camera and GIF worker don't depend on it, so they start in parallel.
@@ -27,7 +46,9 @@ async function init() {
   startCamera('init');
   preloadGifWorker();
   try {
-    applyEvent(await loadEvent());
+    const config = await loadEvent();
+    await holdArtwork(config);
+    applyEvent(config);
   } catch (err) {
     startBtn.hidden = true;
     if (err.status === 401) {
@@ -41,6 +62,7 @@ async function init() {
   await initDelivery();
   syncPreview();
   initWall();
+  if (state.activeTab === 'gallery') refreshGallery();
 }
 
 init();

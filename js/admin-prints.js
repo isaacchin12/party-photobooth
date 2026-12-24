@@ -3,7 +3,10 @@
   const list = document.getElementById('localPrintList');
   try {
     const jobs = await new BoothDelivery.IndexedDBStore().list();
-    const prints = jobs.filter(BoothDelivery.pendingPrint).sort((a, b) => b.createdAt - a.createdAt);
+    const slug = document.getElementById('eventSetup').dataset.current;
+    const pending = jobs.filter(BoothDelivery.pendingPrint);
+    const prints = pending.filter(job => job.eventSlug === slug)
+      .sort((a, b) => b.createdAt - a.createdAt);
     for (const job of prints) {
       const row = document.createElement('li');
       const link = document.createElement('a');
@@ -14,8 +17,12 @@
       row.append(link);
       list.append(row);
     }
-    status.textContent = prints.length ? '' : 'No pending print files are saved in this browser.';
+    status.textContent = prints.length || !pending.length ? ''
+      : 'No pending print files for this event. Switch to the event that took the photos to see its prints.';
+    // The section stays hidden unless there is something to recover.
+    if (pending.length) document.getElementById('localPrints').hidden = false;
   } catch {
+    document.getElementById('localPrints').hidden = false;
     status.textContent = 'Could not read local photo storage. Keep the booth tab open and retry delivery.';
   }
 })();

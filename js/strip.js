@@ -172,12 +172,12 @@ async function drawStrip(style, scale) {
     const headerColor = L.headerTextColor || accent;
     stripCtx.fillStyle = headerColor;
     stripCtx.font = '700 22px "JetBrains Mono", monospace';
-    stripCtx.fillText(inputTag.value.toUpperCase(), W / 2, hy + 18);
+    stripCtx.fillText(inputTag.value.toUpperCase(), W / 2, hy + 18, W * 0.92);
     hy += 38;
 
     if (!eventText) {
       stripCtx.font = '700 40px "Space Grotesk", sans-serif';
-      stripCtx.fillText(inputTitle.value.toUpperCase(), W / 2, hy + 32);
+      stripCtx.fillText(inputTitle.value.toUpperCase(), W / 2, hy + 32, W * 0.92);
       hy += 48;
     }
 
@@ -235,6 +235,10 @@ function eventStripTextSettings() {
   return text && typeof text === 'object' && !Array.isArray(text) ? text : null;
 }
 
+function stripTextPlacement(settings) {
+  return ['bottom', 'photo'].includes(settings.placement) ? settings.placement : 'top';
+}
+
 function eventStripText() {
   const settings = eventStripTextSettings();
   if (!settings || (state.fgDataUrl && !sessionStyle()?.art?.preset)) return null;
@@ -246,7 +250,7 @@ function eventStripText() {
   return {
     name,
     details,
-    placement: ['bottom', 'photo'].includes(settings.placement) ? settings.placement : 'top',
+    placement: stripTextPlacement(settings),
     alignment: ['left', 'right'].includes(settings.alignment) ? settings.alignment : 'center',
   };
 }

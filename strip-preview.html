@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Strip renderer</title>
+<link rel="stylesheet" href="css/booth.css">
+</head>
+<body>
+<!-- Loaded off screen by /admin. It runs the booth's own strip code, so the
+     setup preview is the exported strip. These are the elements that code reads. -->
+<canvas id="canvas"></canvas><canvas id="stripCanvas"></canvas><canvas id="gifCanvas"></canvas>
+<h1 id="pageHeadline"></h1>
+<div id="stylePicker"></div>
+<div id="stripPreview"><div id="stripBgLayer"></div><img id="logoImg" alt="" hidden><div id="stripTag"></div><div id="stripTitle"></div><div id="stripSubtitle"></div><div id="stripFooter"></div><div id="stripDate"></div><img id="fgOverlayImg" alt="" hidden></div>
+<input id="inputTag"><input id="inputTitle"><input id="inputSubtitle"><input id="inputFooter"><input id="inputDate" type="date">
+<select id="frameStyle"><option value="minimal"></option><option value="bold"></option><option value="double"></option><option value="none"></option></select>
+<input id="accentColor" type="color"><input id="accentHex"><input id="bgScrimToggle" type="checkbox">
+<input id="logoUpload" type="file"><input id="bgUpload" type="file"><input id="fgUpload" type="file">
+<script src="js/state.js"></script>
+<script src="js/art-packs.js"></script>
+<script src="js/branding.js"></script>
+<script src="js/photo-filters.js"></script>
+<script src="js/strip.js"></script>
+<script src="js/public-mode.js"></script>
+<script src="js/artwork-guide.js"></script>
+<script type="module" src="js/strip-preview.js"></script>
+</body>
+</html>

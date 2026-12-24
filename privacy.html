@@ -34,7 +34,7 @@
 
   <section>
     <h2>Google sign-in for organisers</h2>
-    <p>Guests do not need to sign in. If you sign in with Google to organise events, the app asks Google for the <code>openid</code> and <code>email</code> permissions.</p>
+    <p>Guests do not need a Google account. If you sign in with Google to organise events, the app asks Google for the <code>openid</code> and <code>email</code> permissions.</p>
     <p>The server stores a one-way hash of your Google account ID, your email address and your events (name, date, theme, colours and artwork choice). It uses them to recognise you when you come back, to show which account is signed in and to show you your own events. It does not store your Google password or access token.</p>
     <p>Your Google account data is not sold, used for ads or shared. It is kept until you ask for it to be deleted.</p>
   </section>
@@ -44,12 +44,13 @@
     <p>For each session the server stores the photo strip, a small preview of it, the GIF replay if there is one and, at some resolution settings, a larger print copy. It also stores a session ID, the time and the codes the booth uses to upload.</p>
     <ul>
       <li>Anyone with a session's guest link can view and save its strip and GIF. No sign-in is needed.</li>
-      <li>The gallery and photo wall of the server operator's current event are open to anyone who visits the booth website.</li>
-      <li>The gallery and photo wall of a Google organiser's event need that event's booth sign-in.</li>
+      <li>Each gallery and photo wall needs an event sign-in. Anyone with an event link, its QR code or the booth code can take photos and see that event’s gallery and wall.</li>
+      <li>Replacing an event link signs out devices that joined through it. The booth code and copies people have saved still work. Photo links already opened or shared keep working until the photos are deleted.</li>
       <li>An event's organiser can view and download its photos, including print copies. The person running the server can access all files stored on it.</li>
     </ul>
     <p>Photos are deleted automatically 30 days after their last upload. The server's operator can change that period or turn deletion off. Your photo page shows the deletion date. If it shows none, the photos are not deleted automatically.</p>
-    <p>The booth device also keeps photos in its browser until they finish uploading. Files that fail to upload can stay there.</p>
+    <p>An organiser can upload artwork for an event’s strip. The server stores those images until they are replaced or removed, and the automatic photo deletion does not delete them. Anyone who can open that event’s booth can see them, and they appear on the event’s strips.</p>
+    <p>The booth device also keeps photos in its browser until they finish uploading. Files that fail to upload can stay there. Reopen the same event on that device to resume uploads.</p>
   </section>
 
   <section>
@@ -63,12 +64,12 @@
   </section>
 
   <section>
-    <h2>Cookies and browser storage</h2>
+    <h2 id="cookies-and-browser-storage">Cookies and browser storage</h2>
     <p>The event booth sets cookies only for sign-in:</p>
     <ul>
       <li><code>booth_admin</code> keeps an organiser signed in, for 12 hours unless the operator changes it.</li>
       <li><code>booth_oauth</code> protects the Google sign-in step, for up to 10 minutes.</li>
-      <li><code>booth_writer</code> lets a booth device upload, for 7 days. On a Google organiser's booth the cookie stays for up to 400 days so the server can tell that the booth has signed out.</li>
+      <li><code>booth_writer</code> signs a device into one event for up to 7 days. Opening another event link switches that browser to the new event. On a Google organiser's booth the cookie stays for up to 400 days so the server can tell that the booth has signed out.</li>
     </ul>
     <p>Browser storage remembers the theme and strip style, and holds the photos described above. The on-device booth also stores the host's settings and a salted hash of the host passcode.</p>
     <p>The photobooth has no analytics and no ad trackers.</p>
