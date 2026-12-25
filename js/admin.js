@@ -15,7 +15,7 @@
   const hint = document.getElementById('setupHint');
   let draft;
   let locked = false;
-  const { base, baseSlug, artwork: savedArtwork, size } = JSON.parse(document.getElementById('setupData').textContent);
+  const { base, baseSlug, artwork: savedArtwork, maxDesigns, size } = JSON.parse(document.getElementById('setupData').textContent);
   const previewImage = document.getElementById('previewImage');
   const previewLayouts = document.getElementById('previewLayouts');
   const previewStatus = document.getElementById('previewStatus');
@@ -32,9 +32,45 @@
   // What Save will do to each image: a new one, null to remove it, or nothing.
   const chosen = {};
   const artRows = [...form.querySelectorAll('.art-row')];
+  const sizeGroups = [...form.querySelectorAll('.art-group')];
+  const templateButtons = [...form.querySelectorAll('.art-template')];
   let saved = { ...savedArtwork };
+  const removedDesigns = new Map();
   const reading = {};
   const copies = new Map();
+  const demoCache = new Map();
+  const demoSize = document.getElementById('artDemoSize');
+  const demoImgs = {
+    bg: document.getElementById('demoBg'),
+    photos: document.getElementById('demoPhotos'),
+    fg: document.getElementById('demoFg'),
+    strip: document.getElementById('demoStrip'),
+  };
+
+  const rowSize = (row) => row.dataset.size || 'all';
+  const rowKey = (row) => `${rowSize(row)}:${row.dataset.design || 'd1'}:${row.dataset.role}`;
+  const savedDesign = (sizeId, designId) => saved.sizes?.[sizeId]?.find((d) => d.id === designId);
+  const savedFile = (sizeId, role, designId) => (sizeId === 'all' ? saved[role] : savedDesign(sizeId, designId)?.[role]);
+  function setSavedFile(sizeId, role, designId, filename) {
+    let pair = saved;
+    if (sizeId !== 'all') {
+      saved.sizes ??= {};
+      saved.sizes[sizeId] ??= [];
+      pair = savedDesign(sizeId, designId);
+      if (!pair) {
+        if (!filename) return;
+        pair = { id: designId };
+        saved.sizes[sizeId].push(pair);
+      }
+    }
+    if (filename) pair[role] = filename;
+    else delete pair[role];
+    if (sizeId !== 'all' && !pair.bg && !pair.fg) forgetSavedDesign(sizeId, designId);
+  }
+
+  function forgetSavedDesign(sizeId, designId) {
+    saved.sizes[sizeId] = saved.sizes[sizeId].filter((d) => d.id !== designId);
+  }
 
   async function savedCopy(url) {
     if (!copies.has(url)) {
@@ -45,19 +81,76 @@
     return copies.get(url);
   }
 
-  // The image each role will have after saving, as a URL the preview can load.
+  function slotUrl(row) {
+    const key = rowKey(row);
+    if (chosen[key]) return chosen[key].url;
+    const { role, design } = row.dataset;
+    const file = savedFile(rowSize(row), role, design);
+    if (chosen[key] === undefined && !draft && file) return `/admin/artwork/${form.dataset.current}/${file}`;
+    return undefined;
+  }
+
   function artworkUrls() {
-    const urls = {};
-    for (const role of ['bg', 'fg']) {
-      if (chosen[role]) urls[role] = chosen[role].url;
-      else if (chosen[role] === undefined && !draft && saved[role]) urls[role] = `/admin/artwork/${form.dataset.current}/${saved[role]}`;
+    const urls = { sizes: {} };
+    for (const row of artRows) {
+      const url = slotUrl(row);
+      if (!url) continue;
+      const sizeId = rowSize(row);
+      const { role, design } = row.dataset;
+      if (sizeId === 'all') {
+        urls[role] = url;
+      } else {
+        const list = urls.sizes[sizeId] ??= [];
+        let pair = list.find((d) => d.id === design);
+        if (!pair) {
+          pair = { id: design };
+          list.push(pair);
+        }
+        pair[role] = url;
+      }
     }
     return urls;
   }
 
   function showArtwork() {
     const urls = artworkUrls();
-    for (const row of artRows) row.querySelector('button').hidden = !urls[row.dataset.role];
+    const hasAll = Boolean(urls.bg || urls.fg);
+    for (const row of artRows) {
+      const { design, role } = row.dataset;
+      const remove = row.querySelector('button');
+      const extra = design && design !== 'd1'
+        && artRows.some((other) => rowSize(other) === rowSize(row) && other.dataset.design !== design);
+      const pair = urls.sizes[rowSize(row)]?.find((d) => d.id === design);
+      if (design && role === 'fg') row.querySelector('input').disabled = locked || Boolean(extra && !pair);
+      remove.hidden = !slotUrl(row) || Boolean(extra && role === 'bg' && pair?.fg);
+    }
+    for (const group of sizeGroups) {
+      const { size: sizeId } = group.dataset;
+      const using = group.querySelector('.art-using');
+      const count = urls.sizes[sizeId]?.length || 0;
+      const cards = group.querySelector('.art-designs')?.children;
+      if (cards) {
+        const add = group.querySelector('.art-add-design');
+        add.hidden = count === 0;
+        add.disabled = locked || cards.length >= maxDesigns;
+        Array.from(cards).forEach((card, index) => {
+          card.querySelector('.art-design-head').hidden = cards.length === 1;
+          card.querySelector('.art-design-title').textContent = `Design ${index + 1}`;
+        });
+      }
+      if (!using) continue;
+      if (sizeId === 'all') {
+        using.textContent = art.value === 'own' && hasAll ? 'Active' : hasAll ? 'Saved' : 'None';
+      } else if (art.value === 'folder') {
+        using.textContent = 'Using event artwork';
+      } else if (art.value !== 'own') {
+        using.textContent = 'Using plain paper';
+      } else if (count) {
+        using.textContent = count > 1 ? `Using ${count} designs` : 'Using own artwork';
+      } else {
+        using.textContent = hasAll ? 'Using all-sizes artwork' : 'Using plain paper';
+      }
+    }
   }
 
   function shapeNote(role, width, height) {
@@ -67,15 +160,15 @@
     return `${width} × ${height} px, a different shape: ${role === 'bg' ? 'the edges are cropped' : 'it is stretched'}.${small} Check the preview.`;
   }
 
-  function pendingNote(role) {
-    if (chosen[role] === null) return 'Removed when you save.';
-    return chosen[role]?.note ?? '';
+  function pendingNote(key) {
+    if (chosen[key] === null) return 'Removed when you save.';
+    return chosen[key]?.note ?? '';
   }
 
   function showNote(row) {
     const note = row.querySelector('.art-note');
     note.className = 'art-note';
-    note.textContent = pendingNote(row.dataset.role);
+    note.textContent = pendingNote(rowKey(row));
   }
 
   function clearStatus() {
@@ -84,87 +177,247 @@
 
   function forgetChoices() {
     for (const row of artRows) {
-      URL.revokeObjectURL(chosen[row.dataset.role]?.url);
-      delete chosen[row.dataset.role];
-      delete reading[row.dataset.role];
-      row.querySelector('input').value = '';
-      showNote(row);
+      clearRow(row);
     }
+    removedDesigns.clear();
+    previewDesigns.clear();
+    for (const group of sizeGroups) resetDesigns(group);
     showArtwork();
   }
 
-  for (const row of artRows) {
-    const { role } = row.dataset;
+  function clearRow(row) {
+    const key = rowKey(row);
+    URL.revokeObjectURL(chosen[key]?.url);
+    delete chosen[key];
+    delete reading[key];
+    row.querySelector('input').value = '';
+    showNote(row);
+  }
+
+  let previewStyle = base.defaultStyle || base.styles?.[0]?.id || 'default';
+  const previewDesigns = new Map();
+  const activeDesign = (sizeId) => previewDesigns.get(sizeId)
+    || artRows.find((row) => rowSize(row) === sizeId)?.dataset.design;
+
+  function syncActiveGroup() {
+    for (const group of sizeGroups) {
+      const sizeId = group.dataset.size;
+      group.classList?.toggle?.('is-active', sizeId === previewStyle);
+      for (const card of group.querySelector('.art-designs')?.children || []) {
+        card.classList.toggle('is-active', sizeId === previewStyle && card.dataset.design === activeDesign(sizeId));
+      }
+    }
+  }
+
+  function focusPreviewForSize(sizeId, designId) {
+    if (sizeId !== 'all') {
+      previewStyle = sizeId;
+      if (designId) previewDesigns.set(sizeId, designId);
+      return;
+    }
+    const urls = artworkUrls();
+    if (urls.sizes[previewStyle]) {
+      const fallbackUser = sizeGroups.find((g) => g.dataset.size !== 'all' && !urls.sizes[g.dataset.size]);
+      if (fallbackUser) previewStyle = fallbackUser.dataset.size;
+    }
+  }
+
+  for (const group of sizeGroups) {
+    const { size: sizeId } = group.dataset;
+    if (!sizeId || sizeId === 'all') continue;
+    const selectGroup = (event) => {
+      const designId = event?.target?.closest?.('.art-design')?.dataset.design;
+      if (previewStyle === sizeId && (!designId || activeDesign(sizeId) === designId)) return;
+      focusPreviewForSize(sizeId, designId);
+      syncActiveGroup();
+      drawPreview();
+    };
+    group.addEventListener('focusin', selectGroup);
+    group.addEventListener('click', selectGroup);
+    group.querySelector('.art-add-design')?.addEventListener('click', () => {
+      const cards = group.querySelector('.art-designs');
+      if (locked || cards.children.length >= maxDesigns) return;
+      const used = new Set([...cards.children].map((card) => card.dataset.design));
+      let number = 2;
+      while (used.has(`d${number}`) || removedDesigns.has(`${sizeId}:d${number}`)) number++;
+      const id = `d${number}`;
+      const card = addDesignCard(group, id);
+      focusPreviewForSize(sizeId, id);
+      preview();
+      card.querySelector('input').focus();
+    });
+    for (const card of group.querySelector('.art-designs')?.children || []) bindRemoveDesign(group, card);
+  }
+
+  function addDesignCard(group, id) {
+    const { size: sizeId } = group.dataset;
+    const card = group.querySelector('template').content.firstElementChild.cloneNode(true);
+    card.dataset.design = id;
+    for (const row of card.querySelectorAll('.art-row')) {
+      row.dataset.design = id;
+      const inputId = `art-${sizeId}-${id}-${row.dataset.role}`;
+      row.querySelector('input').id = inputId;
+      row.querySelector('label').htmlFor = inputId;
+      artRows.push(row);
+      bindArtworkRow(row);
+    }
+    group.querySelector('.art-designs').append(card);
+    bindRemoveDesign(group, card);
+    return card;
+  }
+
+  function removeCard(card) {
+    for (const row of card.querySelectorAll('.art-row')) {
+      clearRow(row);
+      artRows.splice(artRows.indexOf(row), 1);
+    }
+    card.remove();
+  }
+
+  function resetDesigns(group) {
+    const cards = group.querySelector('.art-designs');
+    if (!cards) return;
+    for (const card of [...cards.children]) removeCard(card);
+    const ids = draft ? [] : (saved.sizes?.[group.dataset.size] || []).map((d) => d.id);
+    for (const id of ids.length ? ids : ['d1']) addDesignCard(group, id);
+    group.querySelector('.art-group-note').textContent = '';
+  }
+
+  function bindRemoveDesign(group, card) {
+    card.querySelector('.art-remove-design').addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (locked) return;
+      const sizeId = group.dataset.size;
+      const id = card.dataset.design;
+      if (!draft && savedDesign(sizeId, id)) {
+        removedDesigns.set(`${sizeId}:${id}`, { sizeId, id });
+        group.querySelector('.art-group-note').textContent = 'Design removed when you save.';
+      }
+      removeCard(card);
+      previewDesigns.delete(sizeId);
+      focusPreviewForSize(sizeId);
+      preview();
+      const next = group.querySelector('.art-add-design');
+      (next.hidden || next.disabled ? group.querySelector('input') : next).focus();
+    });
+  }
+
+  for (const row of artRows) bindArtworkRow(row);
+
+  function bindArtworkRow(row) {
+    const { role, design } = row.dataset;
+    const sizeId = rowSize(row);
+    const key = rowKey(row);
     const input = row.querySelector('input');
     const note = row.querySelector('.art-note');
     input.addEventListener('change', async () => {
       const file = input.files[0];
       if (!file) {
-        delete reading[role];
+        delete reading[key];
         showNote(row);
         return;
       }
-      reading[role] = file;
+      reading[key] = file;
       note.className = 'art-note';
       note.textContent = 'Reading image…';
       try {
         const frame = await rendererReady;
         const blob = await frame.prepareArtwork(file, role, size);
-        const { width, height } = await createImageBitmap(file);
-        if (reading[role] !== file) return;
-        URL.revokeObjectURL(chosen[role]?.url);
-        chosen[role] = { blob, url: URL.createObjectURL(blob), note: `${file.name}: ${shapeNote(role, width, height)} Not saved yet.` };
+        const bitmap = await createImageBitmap(file);
+        const { width, height } = bitmap;
+        bitmap.close?.();
+        if (reading[key] !== file) return;
+        URL.revokeObjectURL(chosen[key]?.url);
+        chosen[key] = { blob, url: URL.createObjectURL(blob), note: `${file.name}: ${shapeNote(role, width, height)} Not saved yet.` };
         showNote(row);
+        if (sizeId === 'all') sizeGroups.find((g) => g.dataset.size === 'all').open = true;
         art.value = 'own';
+        focusPreviewForSize(sizeId, design);
         preview();
-        showArtwork();
       } catch (err) {
-        if (reading[role] !== file) return;
+        if (reading[key] !== file) return;
         input.value = '';
         clearStatus();
         note.className = 'art-note warning';
-        note.textContent = [err.message, pendingNote(role)].filter(Boolean).join(' Still pending: ');
-      } finally { if (reading[role] === file) delete reading[role]; }
+        note.textContent = [err.message, pendingNote(key)].filter(Boolean).join(' Still pending: ');
+      } finally { if (reading[key] === file) delete reading[key]; }
     });
     row.querySelector('button').addEventListener('click', () => {
-      delete reading[role];
-      URL.revokeObjectURL(chosen[role]?.url);
-      chosen[role] = !draft && saved[role] ? null : undefined;
+      delete reading[key];
+      URL.revokeObjectURL(chosen[key]?.url);
+      chosen[key] = !draft && savedFile(sizeId, role, design) ? null : undefined;
       input.value = '';
       showNote(row);
+      focusPreviewForSize(sizeId, design);
       preview();
-      showArtwork();
       input.focus();
     });
   }
 
   // Runs after the settings are saved, so a new event has somewhere to put it.
   async function saveArtwork(slug) {
-    for (const row of artRows) {
-      const { role } = row.dataset;
-      const choice = chosen[role];
+    for (const [key, { sizeId, id }] of removedDesigns) {
+      const response = await fetch(`/admin/artwork/${slug}/${sizeId}/${id}`, { method: 'DELETE' });
+      if (!response.ok) throw new Error((await response.json()).error);
+      const pair = savedDesign(sizeId, id);
+      releaseCopy(slug, pair?.bg);
+      releaseCopy(slug, pair?.fg);
+      forgetSavedDesign(sizeId, id);
+      removedDesigns.delete(key);
+    }
+    // Delete first to free space. For a layer swap, upload first so the design keeps its position.
+    const swapping = (row) => {
+      const choices = artRows.filter((other) => rowSize(other) === rowSize(row) && other.dataset.design === row.dataset.design)
+        .map((other) => chosen[rowKey(other)]);
+      return Boolean(row.dataset.design) && choices.includes(null) && choices.some(Boolean);
+    };
+    const writeOrder = (row) => {
+      const removing = chosen[rowKey(row)] === null;
+      if (swapping(row)) return removing ? 3 : 2;
+      return removing ? Number(row.dataset.role === 'bg') : 4;
+    };
+    const writes = [...artRows].sort((a, b) => writeOrder(a) - writeOrder(b));
+    for (const row of writes) {
+      const { role, design } = row.dataset;
+      const sizeId = rowSize(row);
+      const key = rowKey(row);
+      const choice = chosen[key];
       if (choice === undefined || (choice && art.value !== 'own')) continue;
-      const response = await fetch(`/admin/artwork/${slug}/${role}`, choice
+      const route = sizeId === 'all'
+        ? `/admin/artwork/${slug}/${role}`
+        : `/admin/artwork/${slug}/${sizeId}/${design}/${role}`;
+      const response = await fetch(route, choice
         ? { method: 'PUT', headers: { 'Content-Type': choice.blob.type }, body: choice.blob }
         : { method: 'DELETE' });
       if (!response.ok) throw new Error((await response.json()).error);
-      const old = `/admin/artwork/${slug}/${saved[role]}`;
-      URL.revokeObjectURL(copies.get(old));
-      copies.delete(old);
-      saved[role] = (await response.json()).name;
+      releaseCopy(slug, savedFile(sizeId, role, design));
+      setSavedFile(sizeId, role, design, (await response.json()).name);
       URL.revokeObjectURL(choice?.url);
-      delete chosen[role];
+      delete chosen[key];
       row.querySelector('input').value = '';
       showNote(row);
     }
   }
 
-  let previewStyle = base.defaultStyle;
+  function releaseCopy(slug, filename) {
+    if (!filename) return;
+    const url = `/admin/artwork/${slug}/${filename}`;
+    URL.revokeObjectURL(copies.get(url));
+    copies.delete(url);
+  }
+
   let drawing = false;
   let stale = false;
+  let shownDemoStyle = '';
 
-  function previewInput() {
+  function previewInput(styleId, designId) {
     const settings = formSettings();
+    const artwork = artworkUrls();
+    if (styleId) {
+      const list = artwork.sizes[styleId] || [];
+      const selected = designId ? list.find((d) => d.id === designId) : list[0];
+      artwork.sizes = selected ? { [styleId]: [selected] } : {};
+    }
     return {
       base,
       baseSlug,
@@ -172,9 +425,42 @@
         ...settings,
         slug: draft || !form.dataset.current ? 'new-event' : form.dataset.current,
         name: settings.name.trim() || 'Event name',
-        artwork: artworkUrls(),
+        artwork,
       },
     };
+  }
+
+  async function resolveArtworkCopies(artwork) {
+    const resolvePair = async (pair) => {
+      await Promise.all(Object.entries(pair).map(async ([role, url]) => {
+        if (typeof url === 'string' && url.startsWith('/admin/')) pair[role] = await savedCopy(url);
+      }));
+    };
+    await resolvePair(artwork);
+    await Promise.all(Object.values(artwork.sizes).flat().map(resolvePair));
+  }
+
+  async function updateDemo(frame, styleId, layouts) {
+    if (!demoImgs.bg || typeof frame.renderArtworkDemo !== 'function') return;
+    if (!demoCache.has(styleId)) {
+      const rendered = await frame.renderArtworkDemo(base, styleId);
+      demoCache.set(styleId, {
+        bg: URL.createObjectURL(rendered.bg),
+        photos: URL.createObjectURL(rendered.photos),
+        fg: URL.createObjectURL(rendered.fg),
+        strip: URL.createObjectURL(rendered.strip),
+      });
+    }
+    if (shownDemoStyle === styleId) return;
+    shownDemoStyle = styleId;
+    const urls = demoCache.get(styleId);
+    const label = layouts.find((l) => l.id === styleId)?.label || '';
+    if (demoSize) demoSize.textContent = label ? `${label} · ${size.W} × ${size.H} px` : `${size.W} × ${size.H} px`;
+    for (const [layer, img] of Object.entries(demoImgs)) {
+      if (!img) continue;
+      img.src = urls[layer];
+      img.hidden = false;
+    }
   }
 
   // One drawing at a time; a change made meanwhile draws again afterwards.
@@ -186,14 +472,12 @@
       do {
         stale = false;
         try {
-          const input = previewInput();
-          const { artwork } = input.settings;
-          await Promise.all(Object.entries(artwork).map(async ([role, url]) => {
-            if (url.startsWith('/admin/')) artwork[role] = await savedCopy(url);
-          }));
+          const input = previewInput(previewStyle, activeDesign(previewStyle));
+          await resolveArtworkCopies(input.settings.artwork);
           const { jpg, styleId, overlayHasName, styles: layouts } = await frame.renderStripPreview(input, previewStyle);
           if (!stale) {
             previewStyle = styleId;
+            syncActiveGroup();
             showNameSwitch(overlayHasName);
           }
           URL.revokeObjectURL(previewImage.src);
@@ -201,6 +485,7 @@
           previewImage.alt = `Strip preview: ${name.value.trim() || 'Event name'}, ${layouts.find((l) => l.id === styleId).label || 'one layout'}`;
           previewImage.hidden = false;
           showLayouts(layouts);
+          await updateDemo(frame, styleId, layouts);
           previewStatus.textContent = '';
         } catch (err) {
           if (stale) continue;
@@ -211,22 +496,8 @@
     } finally { drawing = false; }
   }
 
-  // Built from the event's layouts at load, so they don't wait for the preview.
-  function showTemplates() {
-    const list = document.getElementById('templateButtons');
-    const layouts = base.styles ?? [];
-    const several = layouts.length > 1;
-    // One background serves every layout, so offer a guide showing them together.
-    const choices = several ? [{ id: '', label: 'all layouts' }, ...layouts] : [{ id: '' }];
-    if (several) document.getElementById('templateNote').textContent = 'One background serves every layout.';
-    for (const choice of choices) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.className = choice.id ? 'ghost' : '';
-      button.textContent = several ? `Download template: ${choice.label || choice.id}` : 'Download template';
-      button.addEventListener('click', () => downloadTemplate(choice.id));
-      list.append(button);
-    }
+  for (const button of templateButtons) {
+    button.addEventListener('click', () => downloadTemplate(button.dataset.template));
   }
 
   async function downloadTemplate(styleId) {
@@ -249,7 +520,7 @@
         button.className = 'ghost';
         button.value = layout.id;
         button.textContent = layout.label;
-        button.addEventListener('click', () => { previewStyle = button.value; drawPreview(); });
+        button.addEventListener('click', () => { previewStyle = button.value; syncActiveGroup(); drawPreview(); });
         previewLayouts.append(button);
       }
     }
@@ -274,6 +545,8 @@
 
   function preview() {
     paperColor.disabled = art.value === 'folder';
+    showArtwork();
+    syncActiveGroup();
     clearStatus();
     hint.hidden = false;
     hint.textContent = draft
@@ -466,7 +739,10 @@
         ? 'Couldn’t confirm the link replacement. Reload to check the link.'
         : 'Couldn’t confirm the save. Reload to check the current event.', true);
     } finally {
-      if (!locked) controls.forEach(control => { control.disabled = false; });
+      if (!locked) {
+        controls.forEach(control => { control.disabled = false; });
+        showArtwork();
+      }
     }
   }
 
@@ -486,9 +762,7 @@
     if (access.hidden || !confirm('Replace this event link? The old link and QR code will stop working. Devices that used them will be signed out.')) return;
     return save({ action: 'replaceLink' });
   });
-  showTemplates();
   preview();
-  showArtwork();
   // A Google organiser with no events yet can only create one.
   if (!form.dataset.current) {
     newEvent.click();

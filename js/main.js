@@ -19,21 +19,32 @@ window.addEventListener('beforeunload', (e) => {
 
 // Event artwork can be deleted or become unreadable (sign-in expiry) while this
 // booth is open, so keep a copy of what was loaded.
-async function holdArtwork({ styles }) {
+async function holdArtwork(cfg) {
   const held = new Map();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 10000);
-  await Promise.all(styles.flatMap(({ art }) => ['bg', 'fg'].map(async (role) => {
+  const hold = (arts, signal) => Promise.all(arts.flatMap((art) => ['bg', 'fg'].map(async (role) => {
     const url = resolveArtUrl(art?.[role]);
     if (!url?.startsWith('/event/')) return;
     if (!held.has(url)) {
-      held.set(url, fetch(url, { signal: controller.signal })
+      pendingArt.add(url);
+      held.set(url, fetch(url, { signal })
         .then(async (r) => (r.ok ? URL.createObjectURL(await r.blob()) : url))
-        .catch(() => url));
+        .catch(() => { held.delete(url); return url; })
+        .finally(() => pendingArt.delete(url)));
     }
     art[role] = await held.get(url);
+    if (state[`${role}DataUrl`] === url) {
+      state[`${role}DataUrl`] = art[role];
+      syncPreview();
+    }
+    paintDesignThumbs();
   })));
+  const style = startingStyle(cfg);
+  const design = style.designs?.find((d) => d.id === savedDesign(cfg.slug, style.id)) || style.designs?.[0];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  await hold([design || style.art], controller.signal);
   clearTimeout(timer);
+  hold(cfg.styles.flatMap(({ art, designs }) => [art, ...(designs || [])]));
 }
 
 // ============ Init ============

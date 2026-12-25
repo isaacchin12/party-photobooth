@@ -8,6 +8,10 @@ function luminance(hex) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
+function sizeDesigns(entry) {
+  return (entry || []).map((d) => ({ id: d.id, bg: d.bg ?? null, fg: d.fg ?? null }));
+}
+
 export function eventConfig(base, baseSlug, settings) {
   const { slug, name, date, theme, accent, frame, art, paperColor, artwork, showName } = settings;
   if (!name) return base;
@@ -60,7 +64,19 @@ export function eventConfig(base, baseSlug, settings) {
   }
   if (art === 'own') {
     // What was uploaded is what prints: exact cover, no scrim, paper showing through.
-    Object.assign(config.art, { bg: artwork?.bg, fg: artwork?.fg, bgZoom: 1, scrim: false, paperUnderlay: true });
+    const single = !config.styles?.length ? sizeDesigns(artwork?.sizes?.default) : [];
+    const allBg = single.length ? (single[0].bg ?? undefined) : artwork?.bg;
+    const allFg = single.length ? (single[0].fg ?? undefined) : artwork?.fg;
+    Object.assign(config.art, { bg: allBg, fg: allFg, bgZoom: 1, scrim: false, paperUnderlay: true });
+    if (single.length > 1) config.designs = single;
+    if (config.styles?.length && artwork?.sizes) {
+      for (const style of config.styles) {
+        const designs = sizeDesigns(artwork.sizes[style.id]);
+        if (!designs.length) continue;
+        style.art = { ...style.art, bg: designs[0].bg, fg: designs[0].fg };
+        if (designs.length > 1) style.designs = designs;
+      }
+    }
   }
   if (showName === false) config.strip = { ...config.strip, showName };
   return config;
