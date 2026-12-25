@@ -1,3 +1,11 @@
+/* The name on try mode's strip, drawn by strip.js. */
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  src: url('../vendor/fonts/bricolage-grotesque.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+
 .app > .public-header {
   grid-template-columns: minmax(0, 1fr) auto;
 }
@@ -29,6 +37,10 @@
 }
 
 .public-date { color: var(--muted); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+
+/* Try mode: no host controls, and a way back. */
+html:not([data-try]) .try-only, html[data-try] .host-trigger { display: none; }
+html[data-try] .public-brand { cursor: auto; }
 .host-trigger {
   min-height: 44px;
   padding-inline: 12px;

@@ -247,7 +247,9 @@ function eventStripText() {
   const settings = eventStripTextSettings();
   if (!settings || (state.fgDataUrl && !sessionStyle()?.art?.preset)) return null;
   const name = stripShowsName() ? inputTitle.value.trim().slice(0, 40) : '';
-  const date = EVENT.strip.showDate === false ? '' : formatStripDate(inputDate.value);
+  const { plain } = settings;
+  const formatDate = plain ? longStripDate : formatStripDate;
+  const date = EVENT.strip.showDate === false ? '' : formatDate(inputDate.value);
   const hashtag = typeof settings.hashtag === 'string' ? settings.hashtag.trim().slice(0, 32) : '';
   const details = [date, hashtag].filter(Boolean).join('  ');
   if (!name && !details) return null;
@@ -256,7 +258,30 @@ function eventStripText() {
     details,
     placement: stripTextPlacement(settings),
     alignment: ['left', 'right'].includes(settings.alignment) ? settings.alignment : 'center',
+    plain,
   };
+}
+
+function longStripDate(iso) {
+  const d = new Date(`${iso}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+// The name and date set straight on the paper, with no box behind them.
+function drawPlainStripText(ctx, { name, details, plain }, { x, y, w, h }) {
+  const size = Math.min(w * 0.074, h * 0.36);
+  const centre = x + w / 2;
+  const middle = y + h / 2;
+  ctx.save();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = plain.ink;
+  ctx.font = `${plain.weight} ${size}px "${plain.font}", sans-serif`;
+  ctx.fillText(name, centre, details ? middle - size * 0.36 : middle, w * 0.86);
+  ctx.font = `500 ${size * 0.48}px Figtree, sans-serif`;
+  ctx.fillText(details, centre, name ? middle + size * 0.66 : middle, w * 0.86);
+  ctx.restore();
 }
 
 function stripTextArea(L, placement, rects = photoRects(L)) {
@@ -283,6 +308,7 @@ function eventTextMetrics(text, area, outputWidth) {
 }
 
 function drawEventStripText(ctx, text, area, outputWidth) {
+  if (text.plain) return drawPlainStripText(ctx, text, area);
   const { x, y, w, h } = area;
   const { margin, padX, padY, maxWidth, lines, height } = eventTextMetrics(text, area, outputWidth);
 

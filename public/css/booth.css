@@ -864,12 +864,12 @@ body {
 }
 
 @media (orientation: landscape) and (max-height: 500px) {
-  .result:not(.public-result) { grid-template-rows: auto minmax(0, 1fr); overflow-y: auto; }
-  .result:not(.public-result) .result-title { grid-row: 1; }
-  .result:not(.public-result) .result-title h2 { font-size: clamp(22px, 6vw, 28px); }
-  .result:not(.public-result) .result-handoff { grid-row: 2; gap: 4px; }
-  .result:not(.public-result) .qr-wrap { width: min(156px, 20vh); }
-  .result:not(.public-result) .handoff-url { display: none; }
+  .result { grid-template-rows: auto minmax(0, 1fr); overflow-y: auto; }
+  .result .result-title { grid-row: 1; }
+  .result .result-title h2 { font-size: clamp(22px, 6vw, 28px); }
+  .result .result-handoff { grid-row: 2; gap: 4px; }
+  .result .qr-wrap { width: min(156px, 20vh); }
+  .result .handoff-url { display: none; }
 }
 
 @media (max-width: 700px) {

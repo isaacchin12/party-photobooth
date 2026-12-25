@@ -8,7 +8,7 @@ product
 Party guests, usually in twos and threes, standing in front of an iPad mounted in landscape at a house party at night. They have a drink in one hand, have never seen the booth before, and give it about ten seconds of attention. The host sets the booth up once and then leaves it alone.
 
 ## Product Purpose
-A self-serve photobooth. A guest taps one button, poses for three photos, and walks away with a branded strip and a GIF on their own phone via a QR code. The free public version (`public/index.html`) has no server or QR: guests save the strip and GIF on the booth device, and the host customises it in the browser. It succeeds when a night runs with no host intervention and every guest who posed leaves with their photos.
+A self-serve photobooth. A guest taps one button, poses for three photos, and walks away with a branded strip and a GIF on their own phone via a QR code. The free public version (`public/booth.html`) has no server or QR: guests save the strip and GIF on the booth device, and the host customises it in the browser. It succeeds when a night runs with no host intervention and every guest who posed leaves with their photos.
 
 ## Brand Personality
 Playful, confident, party-grade. The event's art and accent colour carry the theme. The booth chrome stays out of the way so the camera and the strip are the show.

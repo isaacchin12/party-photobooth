@@ -615,25 +615,33 @@ test('the result screen offers phone saves again after the phone rotates', async
   assert.equal(byKey('resultFallback').hidden, false, 'queued strip after rotating');
 });
 
-async function openBooth(share, local = new Map(), indexedDB) {
+const boothPage = await fs.readFile(new URL('../public/booth.html', import.meta.url), 'utf8');
+const [, headScript] = boothPage.match(/<script>([\s\S]*?)<\/script>/);
+
+async function openBooth(share, local = new Map(), indexedDB, search = '', fonts) {
   const elements = new Map();
   const byKey = (key) => elements.get(key) || elements.set(key, fakeElement()).get(key);
   let tick = null;
   let starts = 0;
+  let cameraStarts = 0;
   let event;
   const context = vm.createContext({
     URL, Blob, File, Date, Intl, console, TextEncoder, crypto: webcrypto,
     indexedDB,
-    localStorage: {
-      getItem: (key) => local.get(key) ?? null,
-      setItem: (key, value) => local.set(key, value),
+    URLSearchParams,
+    location: { search },
+    Storage: class {
+      getItem(key) { return local.get(key) ?? null; }
+      setItem(key, value) { local.set(key, value); }
+      removeItem(key) { local.delete(key); }
     },
     document: {
+      fonts,
       body: fakeElement(),
       documentElement: fakeElement(),
       getElementById: byKey,
-      querySelector: byKey,
-      querySelectorAll: () => [],
+      querySelector: (query) => byKey(query === '.privacy-link' ? 'backLink' : query),
+      querySelectorAll: (query) => (query === '.privacy-link' ? [byKey('backLink'), byKey('privacyLink')] : []),
       createElement(tag) {
         const el = fakeElement();
         if (tag === 'canvas') {
@@ -655,11 +663,13 @@ async function openBooth(share, local = new Map(), indexedDB) {
     EVENT: null,
     STYLE: null,
     applyEvent(cfg) { event = cfg; context.EVENT = cfg; }, sessionStyle: () => null, stopFrameRecording() {}, refreshStylePicker() {},
-    refreshStartBtn() {}, isCameraLive: () => false, initCameraLifecycle() {}, startCamera() {},
+    refreshStartBtn() {}, isCameraLive: () => false, initCameraLifecycle() {}, startCamera() { cameraStarts++; },
     preloadGifWorker() {}, photoRects: () => [],
     replayQueue: [], replayEncoding: false,
   });
   context.window = context;
+  vm.runInContext('globalThis.localStorage = new Storage()', context);
+  vm.runInContext(headScript, context);
   vm.runInContext(stripSource, context);
   context.loadImage = async () => ({ naturalWidth: 2400, naturalHeight: 4000 });
   context.composeStrip = async () => ({ jpg: new Blob(['jpg']), thumb: new Blob(['thumb']) });
@@ -671,6 +681,7 @@ async function openBooth(share, local = new Map(), indexedDB) {
     context,
     el: byKey,
     starts: () => starts,
+    cameraStarts: () => cameraStarts,
     event: () => event,
     async finish(gifExpected) {
       vm.runInContext("state.sessionToken = 'guest-1'", context);
@@ -681,6 +692,16 @@ async function openBooth(share, local = new Map(), indexedDB) {
     walkAway() { for (let i = 0; i < 90; i++) tick?.(); },
   };
 }
+
+test('try mode starts the camera and prints while its strip font is still downloading', async () => {
+  const booth = await openBooth(undefined, new Map(), undefined, '?try', {
+    ready: new Promise(() => {}), load: () => new Promise(() => {}),
+  });
+  assert.equal(booth.cameraStarts(), 1);
+  booth.context.setTimeout = (fn) => fn();
+  await booth.finish(false);
+  assert.equal(booth.el('downloadBtn').disabled, false);
+});
 
 test('the host strip resolution control updates and restores the saved selection', async () => {
   const local = new Map();
@@ -942,22 +963,38 @@ test('host passcode protects saved sessions across close and reload', async () =
   }
 });
 
-test('the Privacy link is hidden while leaving would lose a replay or an unsaved session', async () => {
+test('header links are hidden while leaving would lose photos, a replay or an unsaved session', async () => {
+  const hidden = (booth) => ['backLink', 'privacyLink'].map((id) => booth.el(id).hidden);
   for (const full of [false, true]) {
     const idb = fakeIndexedDB();
     const booth = await openBooth(undefined, new Map(), idb);
     booth.el('hostPasscode').value = booth.el('hostPasscodeConfirm').value = 'fixture-pin';
     await booth.el('hostAuthForm').dispatch('submit');
+    vm.runInContext("state.photos = ['partial']", booth.context);
+    booth.context.refreshStartBtn();
+    assert.deepEqual(hidden(booth), [true, true]);
+    vm.runInContext('state.photos = []', booth.context);
     idb.full = full;
     await booth.finish(false);
     booth.context.refreshStartBtn();
-    assert.equal(booth.el('.privacy-link').hidden, true);
+    assert.deepEqual(hidden(booth), [true, true]);
     await new Promise(setImmediate);
-    assert.equal(booth.el('.privacy-link').hidden, full);
+    assert.deepEqual(hidden(booth), [full, full]);
     booth.context.replayEncoding = true;
     booth.context.refreshStartBtn();
-    assert.equal(booth.el('.privacy-link').hidden, true);
+    assert.deepEqual(hidden(booth), [true, true]);
   }
+});
+
+test('try mode keeps the header links hidden over a finished strip until Done', async () => {
+  const booth = await openBooth(undefined, new Map(), undefined, '?try');
+  const hidden = () => ['backLink', 'privacyLink'].map((id) => booth.el(id).hidden);
+  vm.runInContext("state.photos = ['a', 'b', 'c']", booth.context);
+  await booth.finish(false);
+  await new Promise(setImmediate);
+  assert.deepEqual(hidden(), [true, true]);
+  await booth.el('doneBtn').click();
+  assert.deepEqual(hidden(), [false, false]);
 });
 
 test('a signed-out party booth keeps the event art for every layout', async () => {
@@ -1422,4 +1459,92 @@ test('Replace link confirms success beside the refreshed link', async () => {
   vm.runInContext(admin, context);
   assert.equal(byId('eventAccess').hidden, false);
   assert.match(byId('linkStatus').textContent, /link replaced/i);
+});
+
+// What a host's device already holds: these names must not change, or the move
+// from index.html to booth.html would strand passcodes, settings and sessions.
+async function savedHostDevice() {
+  const salt = Uint8Array.from({ length: 16 }, (_, i) => i);
+  const key = await webcrypto.subtle.importKey('raw', new TextEncoder().encode('fixture-pin'), 'PBKDF2', false, ['deriveBits']);
+  const bits = await webcrypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 200000 }, key, 256);
+  return new Map([
+    ['public-booth-host-v1', JSON.stringify({ salt: [...salt], hash: Buffer.from(bits).toString('hex') })],
+    ['public-booth-config-v1', JSON.stringify({ eventName: 'Host Party', photoFilter: 'warm-film' })],
+    ['booth-theme', 'light'],
+    ['booth-style:public-local', '4up'],
+  ]);
+}
+
+test('a passcode, settings, artwork and sessions saved by the old page still work on booth.html', async () => {
+  const idb = fakeIndexedDB();
+  idb.data.assets.set('bg', { key: 'bg', blob: new Blob(['art']), name: 'host-bg.png' });
+  idb.data.sessions.set('kept', { id: 'kept', createdAt: 1, eventName: 'Host Party', stripBlob: new Blob(['strip']) });
+  const opened = [];
+  const open = idb.open;
+  idb.open = (name) => { opened.push(name); return open(); };
+  const booth = await openBooth(null, await savedHostDevice(), idb);
+  assert.equal(booth.event().name, 'Host Party');
+  assert.equal(booth.el('hostAuthDialog').open, undefined);
+  await booth.el('customiseBtn').click();
+  booth.el('hostPasscode').value = 'fixture-pin';
+  await booth.el('hostAuthForm').dispatch('submit');
+  assert.equal(booth.el('customiseDialog').open, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([...new Set(opened)], ['photobooth-public-v1']);
+  assert.match(JSON.stringify(booth.event()), /"bg":"blob:/);
+  assert.equal(booth.el('savedCountBadge').textContent, '1');
+});
+
+test('try mode starts without a passcode and neither reads nor writes host data', async () => {
+  for (const local of [new Map(), await savedHostDevice()]) {
+    const before = [...local];
+    let opens = 0;
+    const forbidden = { open: () => { opens++; return {}; } };
+    const booth = await openBooth(async () => {}, local, forbidden, '?try');
+    assert.equal(booth.event().name, 'Party photobooth');
+    assert.equal(booth.event().strip.text.placement, 'bottom');
+    assert.equal(booth.el('hostAuthDialog').open, undefined);
+    await booth.el('startBtn').click();
+    assert.equal(booth.starts(), 1);
+    await booth.el('customiseBtn').click();
+    assert.equal(booth.el('hostAuthDialog').open, undefined);
+
+    // Shared scripts (branding.js) also remember the theme and layout.
+    booth.context.localStorage.setItem('booth-theme', 'dark');
+    booth.context.localStorage.removeItem('booth-theme');
+    assert.equal(booth.context.localStorage.getItem('public-booth-config-v1'), null);
+
+    await booth.finish(false);
+    await booth.el('downloadBtn').click();
+    assert.equal(booth.countdownArmed(), false, 'no timed reset over unsaved photos');
+    await booth.el('doneBtn').click();
+    assert.equal(booth.resultVisible(), false);
+    assert.deepEqual([...local], before);
+    assert.equal(opens, 0, 'try mode must not open IndexedDB');
+  }
+});
+
+test('try mode prints plain paper with one name, and no host setup picks that design up', () => {
+  const tried = PublicBooth.buildEventConfig(PublicBooth.tryConfig());
+  assert.equal(tried.art.paperColor, '#ffffff');
+  assert.equal(tried.strip.frame, 'none');
+  assert.equal(tried.strip.title, 'Party photobooth');
+  assert.equal(`${tried.strip.tag}${tried.strip.subtitle}${tried.strip.caption}`, '');
+  assert.equal(tried.strip.text.placement, 'bottom');
+  assert.equal(tried.styles.length, 3);
+  for (const { id, layout: L } of tried.styles) {
+    const total = L.HEADER_H + L.PHOTO_H * L.ROWS + L.PHOTO_GAP * (L.ROWS - 1) + L.FOOTER_H;
+    assert.equal(total, L.H, `try style ${id} bands must sum to H`);
+    assert.ok(L.PHOTO_W > 0);
+  }
+
+  const unsaved = PublicBooth.buildEventConfig(PublicBooth.defaultConfig());
+  // A stored value cannot switch a host onto the try design.
+  const saved = PublicBooth.buildEventConfig(PublicBooth.normalizeConfig({ eventName: 'Rooftop', plain: { font: 'x' } }));
+  for (const host of [unsaved, saved]) {
+    assert.equal(host.strip.text, undefined);
+    assert.equal(host.strip.subtitle, 'POSE · PRINT · KEEP');
+    assert.deepEqual(host.styles.map((s) => s.layout.HEADER_H), unsaved.styles.map((s) => s.layout.HEADER_H));
+    assert.notDeepEqual(host.styles.map((s) => s.layout.HEADER_H), tried.styles.map((s) => s.layout.HEADER_H));
+  }
 });

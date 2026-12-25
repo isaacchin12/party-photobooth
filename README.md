@@ -4,7 +4,7 @@ A browser photobooth for parties and events. Guests pick a 2-, 3-, or 4-photo st
 
 There are two ways to run it:
 
-- **Free on-device public mode** (`public/index.html`). Plain static files with no server, database, or account. You customise the theme, text, and strip artwork in the browser, and guests save strips and GIFs on the booth device using download or the browser's share sheet (AirDrop or Save to Photos on iPad).
+- **Free on-device public mode** (`public/booth.html`). Plain static files with no server, database, or account. You customise the theme, text, and strip artwork in the browser, and guests save strips and GIFs on the booth device using download or the browser's share sheet (AirDrop or Save to Photos on iPad).
 - **Party mode** (`server.js` and `public/party.html`). An optional zero-dependency Node server for running your own event server with QR codes that let guests save files to their own phone over cellular, a live scrolling thumbnail wall, a Gallery tab, and an organiser page for event setup and bulk downloads. With [Google sign-in](#let-organisers-sign-in-with-google) turned on, anyone with a Google account can run their own events on the same server.
 
 ## Try it
@@ -15,7 +15,7 @@ The fastest way to try the free on-device public mode is to serve `public/` loca
 python3 -m http.server 8080 -d public
 ```
 
-Open `http://localhost:8080` and allow camera access. Camera access requires `https://` or `localhost`, so opening `public/index.html` directly from disk will not work.
+Open `http://localhost:8080` for the landing page. **Try the booth** (`booth.html?try`) needs no passcode, keeps nothing in the browser and loses its photos on reset, leave or reload unless you save them. It prints a plain design: the photos on white paper with the name and date underneath. To run a party, open `http://localhost:8080/booth.html`. Allow camera access. Camera access requires `https://` or `localhost`, so opening `public/booth.html` directly from disk will not work.
 
 1. Before handing the booth to guests, open it on the capture device and set a host passcode of at least six characters. Each browser needs its own setup before it can start a session.
 2. Pick a preset theme and edit the event details and strip layout. Under **Customise → Theme & Text → Event text**, add a hashtag and choose where the event name, date and hashtag sit (top band, bottom band or over the photo) and how they align. **Classic** keeps the original title and footer date. Text placement does not apply to an uploaded foreground overlay, which carries its own title. Under **Customise → Strip & Art → Background packs**, choose a matching background and sticker pair for the strip. Select **No pack** to use your saved artwork or paper tone. Uploading a background or overlay also turns off the pack. Close **Customise** when you're ready for guests.
@@ -29,11 +29,13 @@ In **Strip & Art**, choose a JPEG, PNG or WebP background and a transparent PNG 
 
 ## Self-host on a free static host
 
-Because all asset paths in `public/index.html` are relative, you can publish the `public/` folder directly to any free HTTPS static host (HTTPS is required for camera access). Nothing is uploaded from this mode, and there is no QR code or shared gallery.
+Because all asset paths in `public/index.html` and `public/booth.html` are relative, you can publish the `public/` folder directly to any free HTTPS static host (HTTPS is required for camera access). Nothing is uploaded from this mode, and there is no QR code or shared gallery.
 
 - **Cloudflare Pages.** Connect the repository, leave the build command empty, and set the build output directory to `public`.
 - **Netlify.** Connect the repository (or drag and drop the `public/` folder in Netlify Drop), leave the build command empty, and set the publish directory to `public`.
 - **GitHub Pages.** Deploy the `public/` directory with a Pages workflow, or publish from a branch whose root is `public/`. Subpath URLs such as `https://<user>.github.io/<repo>/` work with no changes.
+
+The event setup links in `public/index.html` and `public/booth.html`, and the code link in `public/index.html`, point to this project's own server and repository. Change them to yours before you publish.
 
 ## Features
 
@@ -339,7 +341,8 @@ party-photobooth/
 ├── server-events.js        # Saved event settings: validation and storage
 ├── server-google.js        # Google sign-in for organisers (OpenID Connect, no dependencies)
 ├── public/                 # Static booth app (only directory needed for static hosting)
-│   ├── index.html          # Free on-device public booth (plain static files, no server needed)
+│   ├── index.html          # Landing page
+│   ├── booth.html          # Free on-device public booth (plain static files, no server needed)
 │   ├── party.html          # Party-mode booth (QR handoff + gallery)
 │   ├── home.html           # Served at / with Google sign-in when there is no booth sign-in
 │   ├── join.html           # Opens an event link and signs the device in
@@ -351,7 +354,7 @@ party-photobooth/
 │   │   ├── booth.css       # Booth, capture, results and Gallery
 │   │   ├── public.css      # On-device host customisation dialog
 │   │   ├── guest.css       # Party-mode guest download page
-│   │   └── account.css     # Sign-in, admin and privacy policy pages
+│   │   └── account.css     # Landing, sign-in, admin and privacy policy pages
 │   ├── js/                 # No bundler. Plain <script> files loaded in order, except the two ES modules:
 │   │   ├── state.js        #   shared state object and DOM refs
 │   │   ├── art-packs.js    #   shared pack catalogue
@@ -393,6 +396,7 @@ party-photobooth/
 - GIF encoding via [gif.js](https://github.com/jnordberg/gif.js)
 - QR codes via [qrcodejs](https://github.com/davidshimjs/qrcodejs)
 - Font credits are in [Third-party notices](THIRD_PARTY_NOTICES.md).
+- Photos in the landing page picture (`public/landing-strip.jpg`, cropped) are by [Dwayne joe](https://unsplash.com/@spliff_dj_joe) under the [Unsplash License](https://unsplash.com/license): [first photo](https://unsplash.com/photos/two-stylish-women-smiling-against-a-yellow-wall-tWTsMVAwF0s), [second photo](https://unsplash.com/photos/two-stylish-women-in-colorful-outfits-against-yellow-wall-Ov33m8FKwi4). The project's MIT licence does not apply to them.
 - Forked from `photobooth-studio`, which was inspired by the YOASOBI 超現実 Asia Tour photobooth strip
 
 ## License

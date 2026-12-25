@@ -24,6 +24,32 @@ h1 { font-size: clamp(1.75rem, 3vw, 2.25rem); letter-spacing: -0.025em; }
 .token-field { display: grid; gap: 6px; margin-top: 4px; }
 .token-field label { font-weight: 650; }
 
+.landing { display: grid; align-items: center; justify-items: center; }
+.landing main {
+  display: grid;
+  grid-template-columns: minmax(0, 420px) minmax(0, auto);
+  align-items: center;
+  gap: clamp(24px, 7vw, 112px);
+}
+.landing-ways { display: grid; gap: 12px; justify-items: start; }
+.landing h1 { font-size: clamp(1.75rem, 8.5vw, 2.75rem); }
+.landing p { color: var(--muted); font-size: 1.125rem; }
+.landing .note { font-size: 0.875rem; margin-bottom: 8px; }
+.landing .button { justify-self: stretch; }
+.landing-links { display: flex; flex-wrap: wrap; column-gap: 24px; }
+.landing img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(820px, calc(var(--vh) - 64px));
+  box-shadow: var(--paper-shadow);
+}
+@media (max-width: 760px) {
+  .landing main { grid-template-columns: minmax(0, 420px); justify-items: center; }
+  .landing-ways { justify-self: stretch; }
+  .landing img { max-width: min(300px, 80%); }
+}
+
 .policy {
   display: grid;
   gap: 24px;

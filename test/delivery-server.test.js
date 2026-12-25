@@ -716,3 +716,10 @@ test('new events inherit folder artwork date and page background, Solid colour t
   assert.equal(eventConfig(base, slug, { ...eventSettings, slug, name: base.name, art: 'folder' }).page.background, '#181818');
   assert.equal(eventConfig({ name: 'Plain' }, slug, { ...created, art: 'folder' }).strip.showDate, true);
 });
+
+test('the server root stays the party booth beside the static landing page and on-device booth', async () => {
+  const page = async (route) => (await fetch(origin + route)).text();
+  assert.match(await page('/'), /id="galleryTab"/);
+  assert.match(await page('/index.html'), /href="booth\.html\?try"/);
+  assert.match(await page('/booth.html'), /js\/public-mode\.js/);
+});

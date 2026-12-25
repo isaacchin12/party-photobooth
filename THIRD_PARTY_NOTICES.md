@@ -3,6 +3,8 @@
 The project's own code is MIT-licensed (see [LICENSE](LICENSE)). The files in
 `public/vendor/` are third-party works and stay under their own licences,
 included below or alongside the assets. The root MIT licence does not apply to them.
+Nor does it apply to the photos in `public/landing-strip.jpg`, which are
+[credited in the README](README.md#credits).
 
 | Files | Project | Licence |
 |---|---|---|
@@ -11,6 +13,7 @@ included below or alongside the assets. The root MIT licence does not apply to t
 | `public/vendor/fonts/figtree.woff2` | [Figtree](https://github.com/erikdkennedy/figtree) | [SIL OFL 1.1](public/vendor/fonts/figtree-OFL.txt) |
 | `public/vendor/fonts/space-grotesk.woff2` | [Space Grotesk](https://github.com/floriankarsten/space-grotesk) | SIL OFL 1.1 |
 | `public/vendor/fonts/jetbrains-mono.woff2` | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | SIL OFL 1.1 |
+| `public/vendor/fonts/bricolage-grotesque.woff2` | [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) | [SIL OFL 1.1](public/vendor/fonts/bricolage-grotesque-OFL.txt) |
 
 `gif.worker.js` also bundles the NeuQuant colour quantiser and LZW encoder
 that gif.js includes; they are distributed as part of gif.js. The NeuQuant

@@ -861,6 +861,9 @@ test('hosted homepage and login pages reveal no operator event', async () => {
     assert.match(page, /privacy\.html/);
     if (route === '/') assert.match(page, /event link/i);
   }
+  // The landing page and on-device booth are plain static files beside it.
+  assert.match(await (await fetch(origin + '/index.html')).text(), /href="booth\.html\?try"/);
+  assert.match(await (await fetch(origin + '/booth.html?try')).text(), /js\/public-mode\.js/);
   const entry = await fetch(origin + '/e');
   assert.equal(entry.headers.get('referrer-policy'), 'no-referrer');
   assert.equal(entry.headers.get('cache-control'), 'no-store');
