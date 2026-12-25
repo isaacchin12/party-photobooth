@@ -72,6 +72,28 @@ test('strip export paints optional event text at the chosen position', async () 
   assert.equal(draws.some((draw) => draw.value === '20 · 12 · 2026'), false);
 });
 
+test('plain strip fits a 60-character name without compressing its glyphs', () => {
+  const { context } = harness({ placement: 'bottom', plain: true }, null);
+  const area = { x: 0, y: 1700, w: 1080, h: 220 };
+  const draws = [];
+  const ctx = {
+    save() {}, restore() {},
+    measureText(value) { return { width: value.length * Number(this.font.split(' ')[1].slice(0, -2)) * 0.8 }; },
+    fillText(value, x, y, maxWidth) { draws.push({ value, width: this.measureText(value).width, maxWidth }); },
+  };
+  const longName = 'W'.repeat(60);
+  for (const name of ['W', longName]) {
+    context.inputTitle.value = name;
+    context.drawEventStripText(ctx, context.eventStripText(), area, 1080);
+  }
+  const [short, shortDate, long, longDate] = draws;
+  assert.equal(long.value, longName);
+  assert.equal(long.maxWidth, undefined);
+  assert.ok(long.width <= 929);
+  assert.ok(long.width < short.width * longName.length);
+  assert.deepEqual(longDate, shortDate);
+});
+
 test('a foreground layer suppresses the event text and keeps the legacy footer date', async () => {
   const { context, draws } = harness({ hashtag: '#Mayas30th', placement: 'top' });
   assert.equal(context.eventStripText(), null);

@@ -1,11 +1,3 @@
-/* The name on try mode's strip, drawn by strip.js. */
-@font-face {
-  font-family: 'Bricolage Grotesque';
-  src: url('../vendor/fonts/bricolage-grotesque.woff2') format('woff2');
-  font-weight: 700;
-  font-display: swap;
-}
-
 .app > .public-header {
   grid-template-columns: minmax(0, 1fr) auto;
 }

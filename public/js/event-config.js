@@ -36,10 +36,10 @@ export function eventConfig(base, baseSlug, settings) {
       config.strip = { title: name, showDate: base.strip?.showDate ?? true };
     }
   }
+  if (config.page && ['paper', 'own', 'plain'].includes(art)) delete config.page.background;
   // 'own' is solid paper with the organiser's images behind and over the photos.
   if (art === 'paper' || art === 'own') {
     config.strip = { ...config.strip, frame, showDate: true };
-    if (config.page) delete config.page.background;
     const paper = luminance(paperColor), ink = luminance(accent);
     const contrast = (Math.max(paper, ink) + 0.05) / (Math.min(paper, ink) + 0.05);
     const footerTextColor = paper > 0.179 ? '#000000' : '#ffffff';
@@ -76,6 +76,15 @@ export function eventConfig(base, baseSlug, settings) {
         style.art = { ...style.art, bg: designs[0].bg, fg: designs[0].fg };
         if (designs.length > 1) style.designs = designs;
       }
+    }
+  }
+  if (art === 'plain') {
+    config.strip = { title: name, resolution: config.strip?.resolution, frame: 'none', showDate: true, text: { placement: 'bottom', plain: true } };
+    config.art = { icon: config.art?.icon, emojiIcon: config.art?.emojiIcon, paperColor: '#ffffff', scrim: false };
+    delete config.designs;
+    for (const style of config.styles || []) {
+      delete style.art;
+      delete style.designs;
     }
   }
   if (showName === false) config.strip = { ...config.strip, showName };

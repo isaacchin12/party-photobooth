@@ -1892,7 +1892,7 @@ test('try mode starts without a passcode and neither reads nor writes host data'
   }
 });
 
-test('try mode prints plain paper with one name, and no host setup picks that design up', () => {
+test('try mode prints plain paper and a host must opt into that design', () => {
   const tried = PublicBooth.buildEventConfig(PublicBooth.tryConfig());
   assert.equal(tried.art.paperColor, '#ffffff');
   assert.equal(tried.strip.frame, 'none');
@@ -1907,7 +1907,7 @@ test('try mode prints plain paper with one name, and no host setup picks that de
   }
 
   const unsaved = PublicBooth.buildEventConfig(PublicBooth.defaultConfig());
-  // A stored value cannot switch a host onto the try design.
+  // Only the art choice can select the layout, never a saved font override.
   const saved = PublicBooth.buildEventConfig(PublicBooth.normalizeConfig({ eventName: 'Rooftop', plain: { font: 'x' } }));
   for (const host of [unsaved, saved]) {
     assert.equal(host.strip.text, undefined);
@@ -1915,4 +1915,22 @@ test('try mode prints plain paper with one name, and no host setup picks that de
     assert.deepEqual(host.styles.map((s) => s.layout.HEADER_H), unsaved.styles.map((s) => s.layout.HEADER_H));
     assert.notDeepEqual(host.styles.map((s) => s.layout.HEADER_H), tried.styles.map((s) => s.layout.HEADER_H));
   }
+
+  const selected = PublicBooth.normalizeConfig(JSON.parse(JSON.stringify({
+    artPackId: 'plain', eventName: 'Rooftop', date: '2026-12-25',
+    paperColor: '#111111', frame: 'bold', textPlacement: 'photo', hashtag: '#rooftop',
+  })));
+  assert.equal(selected.artPackId, 'plain');
+  const plain = PublicBooth.buildEventConfig(selected, { bg: 'background', fg: 'overlay' });
+  assert.deepEqual(plain.styles.map(s => s.layout), tried.styles.map(s => s.layout));
+  assert.deepEqual(plain.art, tried.art);
+  assert.equal(plain.strip.frame, 'none');
+  assert.equal(plain.strip.title, 'Rooftop');
+  assert.deepEqual(plain.strip.text, tried.strip.text);
+  assert.equal(plain.date, '2026-12-25');
+  const switched = PublicBooth.buildEventConfig({ ...selected, artPackId: '' }, { bg: 'background', fg: 'overlay' });
+  assert.equal(switched.art.bg, 'background');
+  assert.equal(switched.art.paperColor, '#111111');
+  assert.equal(switched.strip.frame, 'bold');
+  assert.equal(switched.strip.text.hashtag, '#rooftop');
 });

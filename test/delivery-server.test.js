@@ -685,6 +685,51 @@ test('solid paper replaces per-style layers and keeps text readable on matching 
   assert.equal(base.styles[0].art.fg, 'old-overlay.png');
 });
 
+test('plain white saves across restarts and keeps the event’s name, date and layout choices', async () => {
+  await restart('setup-plain-white');
+  const original = await config();
+  assert.equal((await saveEvent({ art: 'plain', showName: false })).status, 200);
+  await stop();
+  await start();
+  const plain = await config();
+  assert.equal(plain.name, eventSettings.name);
+  assert.equal(plain.date, eventSettings.date);
+  assert.deepEqual(plain.strip, {
+    title: eventSettings.name, frame: 'none', showDate: true, showName: false, text: { placement: 'bottom', plain: true },
+  });
+  assert.equal(plain.art.paperColor, '#ffffff');
+  assert.equal(plain.art.bg, undefined);
+  assert.equal(plain.art.fg, undefined);
+  assert.deepEqual(plain.styles.map(s => s.layout.COUNT), [2, 3, 4]);
+  assert.equal((await saveEvent({ art: 'plain-unknown' })).status, 400);
+  assert.deepEqual(await config(), plain);
+  assert.equal((await saveEvent({ art: 'folder', name: original.name, date: original.date })).status, 200);
+  const folder = await config();
+  assert.deepEqual(folder.art, original.art);
+  assert.deepEqual(folder.styles, original.styles);
+  assert.deepEqual(folder.strip, original.strip);
+});
+
+test('plain white preserves print resolution and event icons while using the theme background', () => {
+  const base = {
+    name: 'Halloween', page: { background: '#181818' },
+    strip: { title: 'Halloween', resolution: 'print' },
+    art: { icon: 'icon.png', emojiIcon: '🎃', bg: 'halloween.png' },
+  };
+  for (const event of [
+    { slug, name: base.name },
+    { slug, name: eventSettings.name },
+    { slug: 'party-1234567890abcdef12345678', name: eventSettings.name },
+  ]) {
+    const plain = eventConfig(base, slug, { ...eventSettings, ...event, art: 'plain' });
+    if (event.slug === slug) assert.equal(plain.strip.resolution, 'print');
+    assert.equal(plain.art.icon, 'icon.png');
+    assert.equal(plain.art.emojiIcon, '🎃');
+    assert.equal(plain.art.bg, undefined);
+    assert.equal(plain.page.background, undefined);
+  }
+});
+
 test('solid paper drops inherited artwork packs while folder artwork keeps them', () => {
   const base = {
     name: 'Original', art: { preset: 'birthday', icon: 'icon.png' },

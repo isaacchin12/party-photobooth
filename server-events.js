@@ -7,7 +7,9 @@ export { eventConfig } from './public/js/event-config.js';
 
 // Register pack IDs here and resolve their artwork in eventConfig. The form
 // and validator share this list so the browser never supplies filenames.
-export const ART_CHOICES = new Map([['folder', 'Event artwork'], ['paper', 'Solid colour'], ['own', 'Your own artwork']]);
+export const ART_CHOICES = new Map([
+  ['folder', 'Event artwork'], ['paper', 'Solid colour'], ['plain', 'Plain white'], ['own', 'Your own artwork'],
+]);
 export const GENERATED_EVENT_SLUG_RE = /^party-[a-f0-9]{24}$/;
 const fields = new Set(['action', 'current', 'name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame', 'showName']);
 const hex = value => typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value);

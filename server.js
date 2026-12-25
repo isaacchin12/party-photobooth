@@ -1543,7 +1543,7 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
     </aside>
     <div class="setup-form">
     <form id="eventSetup" method="post" action="/admin/event" data-current="${escapeHtml(slug)}"${organiser ? ' data-organiser' : ''}>
-      <a class="touch-link template-link" href="#ownArt">Designing your own strip? Get the ${W}&nbsp;×&nbsp;${H} template</a>
+      <a class="touch-link template-link" id="ownArtLink" href="#ownArt">Designing your own strip? Get the ${W}&nbsp;×&nbsp;${H} template</a>
       <div class="setup-fields">
         <label>Event name<input name="name" type="text" value="${name}" required maxlength="60" pattern=".*\\S.*"></label>
         <label>Date<input name="date" type="date" required max="9999-12-31" value="${escapeHtml(config.date || '')}"></label>
@@ -1559,7 +1559,7 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
           <p class="dim" id="showNameNote">Off keeps the date. The booth, gallery and guest pages still show the name.</p>
         </div>
       </div>
-      <fieldset><legend>Colour style</legend><div id="colourStyles"></div></fieldset>
+      <fieldset id="colourStyleField"><legend>Colour style</legend><div id="colourStyles"></div></fieldset>
       <div class="setup-fields">
         <fieldset aria-describedby="accentHelp"><legend>Accent</legend><div id="accentChoices">
           <input name="accent" type="color" aria-label="Custom accent" title="Custom accent" value="${accent}">
