@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { ART_FILE_RE, ART_ROLES } from './server-artwork.js';
+import { ART_FILE_RE, ART_ROLES, DESIGN_ID_RE, MAX_ART_DESIGNS } from './server-artwork.js';
 
 export { eventConfig } from './public/js/event-config.js';
 
@@ -22,11 +22,33 @@ function validSettings({ name, date, theme, accent, art, paperColor, frame, show
     && (showName === undefined || typeof showName === 'boolean');
 }
 
+function validArtworkPair(pair) {
+  return pair !== null && typeof pair === 'object' && !Array.isArray(pair)
+    && Object.entries(pair).every(([role, name]) => ART_ROLES.includes(role)
+      && typeof name === 'string' && ART_FILE_RE.test(name) && name.startsWith(`art-${role}-`));
+}
+
+function validSizeEntry(entry) {
+  if (!Array.isArray(entry) || !entry.length || entry.length > MAX_ART_DESIGNS) return false;
+  const ids = new Set();
+  return entry.every((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const { id, ...pair } = item;
+    if (typeof id !== 'string' || !DESIGN_ID_RE.test(id) || ids.has(id)) return false;
+    ids.add(id);
+    return validArtworkPair(pair) && Object.keys(pair).length > 0;
+  });
+}
+
 // Set only by the artwork routes, never by the setup form.
 function validArtwork(artwork) {
-  return artwork === undefined || (artwork !== null && typeof artwork === 'object'
-    && Object.entries(artwork).every(([role, name]) => ART_ROLES.includes(role)
-      && typeof name === 'string' && ART_FILE_RE.test(name) && name.startsWith(`art-${role}-`)));
+  if (artwork === undefined) return true;
+  if (artwork === null || typeof artwork !== 'object' || Array.isArray(artwork)) return false;
+  const { sizes, ...all } = artwork;
+  if (!validArtworkPair(all)) return false;
+  if (sizes === undefined) return true;
+  if (sizes === null || typeof sizes !== 'object' || Array.isArray(sizes)) return false;
+  return Object.values(sizes).every(validSizeEntry);
 }
 
 // Without a base slug (a Google organiser's list) there is no starting event.

@@ -19,7 +19,7 @@ import zlib from 'node:zlib';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { ART_CHOICES, GENERATED_EVENT_SLUG_RE, eventConfig, readEvents, saveEvents, updateEvents } from './server-events.js';
-import { ART_DIR, ART_FILE_RE, ART_ROLES, MAX_ART_UPLOAD_BYTES, artName, inspectArtwork } from './server-artwork.js';
+import { ART_DIR, ART_FILE_RE, ART_ROLES, DESIGN_ID_RE, MAX_ART_DESIGNS, MAX_ART_UPLOAD_BYTES, artName, inspectArtwork, usedArtworkFiles } from './server-artwork.js';
 import { bearer, clientIp, cookie, passwordMatches, positiveInt, rateCounter, setCookie } from './server-access.js';
 import { googleSignIn } from './server-google.js';
 
@@ -44,12 +44,13 @@ const SESSION_ID_RE = /^[A-Za-z0-9_-]{8}$/;
 const events = new Map();
 // Google organisers by id: { id, file, registry: { email, active, events } }.
 const organisers = new Map();
-let baseConfig, party, BASE_ART_FILES;
+let baseConfig, party, BASE_ART_FILES, VALID_SIZE_IDS;
 try {
   if (!EVENT_SLUG_RE.test(BASE_SLUG)) throw new Error('slug must be lowercase letters, digits and dashes');
   if (SESSION_ID_RE.test(BASE_SLUG)) throw new Error('event slug must not be exactly 8 characters');
   baseConfig = JSON.parse(await fsp.readFile(path.join(EVENT_DIR, 'config.json'), 'utf8'));
   BASE_ART_FILES = artFiles(baseConfig);
+  VALID_SIZE_IDS = new Set(baseConfig.styles?.length ? baseConfig.styles.map(s => s.id) : ['default']);
   party = activeParty(await readEvents(SETTINGS_FILE, BASE_SLUG));
 } catch (err) {
   console.error(`can't load event "${BASE_SLUG}" from ${EVENT_DIR}: ${err.message}`);
@@ -58,7 +59,11 @@ try {
 
 // The artwork filenames a config names.
 function artFiles(config) {
-  return new Set([config.art, ...(config.styles || []).map(s => s.art)]
+  return new Set([
+    config.art,
+    ...(config.designs || []),
+    ...(config.styles || []).flatMap(s => [s.art, ...(s.designs || [])]),
+  ]
     .flatMap(art => Object.values(art || {}))
     .filter(v => typeof v === 'string' && /^[\w.-]+\.\w+$/.test(v)));
 }
@@ -547,7 +552,7 @@ async function indexEvent(root, startup, ev) {
 // A crash between writing artwork and saving its name can leave a file behind.
 async function removeUnusedArtwork(ev) {
   const dir = path.join(ev.dir, ART_DIR);
-  const used = new Set(Object.values(ev.settings?.artwork || {}));
+  const used = usedArtworkFiles(ev.settings?.artwork);
   for (const name of await fsp.readdir(dir).catch(() => [])) {
     if (!used.has(name)) await fsp.rm(path.join(dir, name), { force: true });
   }
@@ -1142,18 +1147,41 @@ function adminEvent(organiser, slug) {
   return ev?.owner === organiser.id ? ev : null;
 }
 
-async function limitedArtwork(req, res, organiser, ev, role) {
+function parseArtworkWrite(pathname, method) {
+  if ((method !== 'PUT' && method !== 'DELETE') || !pathname.startsWith('/admin/artwork/')) return null;
+  const parts = pathname.slice('/admin/artwork/'.length).split('/');
+  if (parts.some(p => !p)) return null;
+  if (parts.length === 2 && ART_ROLES.includes(parts[1])) {
+    return { slug: parts[0], sizeId: 'all', designId: null, role: parts[1] };
+  }
+  if (parts.length === 3) {
+    const [slug, sizeId, third] = parts;
+    if (method === 'DELETE' && VALID_SIZE_IDS.has(sizeId) && DESIGN_ID_RE.test(third)) {
+      return { slug, sizeId, designId: third, role: null };
+    }
+    return null;
+  }
+  if (parts.length === 4) {
+    const [slug, sizeId, designId, role] = parts;
+    if (VALID_SIZE_IDS.has(sizeId) && DESIGN_ID_RE.test(designId) && ART_ROLES.includes(role)) {
+      return { slug, sizeId, designId, role };
+    }
+  }
+  return null;
+}
+
+async function limitedArtwork(req, res, organiser, ev, target) {
   if (artworkOwners.length >= 8 || (ev.owner && artworkOwners.filter(owner => owner === ev.owner).length >= 2)) {
     return rejectWrite(res, 429, 'Booth is busy. Retry shortly.', 1);
   }
   artworkOwners.push(ev.owner);
-  try { return await handleArtwork(req, res, organiser, ev, role); }
+  try { return await handleArtwork(req, res, organiser, ev, target); }
   finally { artworkOwners.splice(artworkOwners.indexOf(ev.owner), 1); }
 }
 
-// PUT replaces one image and DELETE removes it. Files are kept until then: they
-// are outside the session folders, so the photo clean-up never touches them.
-async function handleArtwork(req, res, organiser, ev, role) {
+// PUT replaces one image and DELETE removes an image or a whole design. Files are
+// outside the session folders, so the photo clean-up never touches them.
+async function handleArtwork(req, res, organiser, ev, { sizeId, designId, role }) {
   let data = null, image;
   if (req.method === 'PUT') {
     if (Number(req.headers['content-length'] || 0) > MAX_ART_UPLOAD_BYTES) return rejectWrite(res, 413, 'Artwork can be up to 20 MB.');
@@ -1162,7 +1190,7 @@ async function handleArtwork(req, res, organiser, ev, role) {
       if (err.message !== 'Payload too large') throw err;
       return rejectWrite(res, 413, 'Artwork can be up to 20 MB.');
     }
-    const { W, H } = layoutSize();
+    const { W, H } = layoutSize(sizeId);
     image = inspectArtwork(data, role, Math.max(W, H));
     if (typeof image === 'string') return sendJson(res, 415, { error: image });
   }
@@ -1176,39 +1204,79 @@ async function handleArtwork(req, res, organiser, ev, role) {
     const settings = registry.events.find(e => e.slug === ev.slug);
     if (!settings?.name) return sendJson(res, 409, { error: 'Save the event before adding artwork.' });
     const dir = path.join(ev.dir, ART_DIR);
-    const previous = settings.artwork?.[role];
-    const previousBytes = previous ? (await fsp.stat(path.join(dir, previous)).catch(() => null))?.size ?? 0 : 0;
+    const nextName = data ? artName(role, image.ext) : null;
+    const artwork = structuredClone(settings.artwork || {});
+    const previousFiles = [];
+    if (sizeId === 'all') {
+      if (artwork[role]) previousFiles.push(artwork[role]);
+      if (nextName) artwork[role] = nextName;
+      else delete artwork[role];
+    } else {
+      const sizes = { ...artwork.sizes };
+      const list = sizes[sizeId] || [];
+      const idx = list.findIndex(d => d.id === designId);
+      const extra = designId !== 'd1' && list.some(d => d.id !== designId);
+      if (extra && ((role === 'fg' && nextName && idx === -1)
+        || (role === 'bg' && !nextName && list[idx]?.fg))) {
+        return sendJson(res, 400, { error: 'Each additional design needs a background.' });
+      }
+      if (role === null) {
+        if (idx !== -1) {
+          for (const r of ART_ROLES) if (list[idx][r]) previousFiles.push(list[idx][r]);
+          list.splice(idx, 1);
+        }
+      } else if (idx === -1) {
+        if (nextName) {
+          if (list.length >= MAX_ART_DESIGNS) {
+            return sendJson(res, 400, { error: `Each strip size can have up to ${MAX_ART_DESIGNS} designs.` });
+          }
+          list.push({ id: designId, [role]: nextName });
+        }
+      } else {
+        if (list[idx][role]) previousFiles.push(list[idx][role]);
+        if (nextName) list[idx][role] = nextName;
+        else delete list[idx][role];
+        if (!list[idx].bg && !list[idx].fg) list.splice(idx, 1);
+      }
+      if (list.length) sizes[sizeId] = list;
+      else delete sizes[sizeId];
+      if (Object.keys(sizes).length) artwork.sizes = sizes;
+      else delete artwork.sizes;
+    }
+    const stillUsed = usedArtworkFiles(artwork);
+    const removing = [...new Set(previousFiles)].filter(f => !stillUsed.has(f));
+    const removedSizes = await Promise.all(removing.map(async f => (await fsp.stat(path.join(dir, f)).catch(() => null))?.size ?? 0));
+    const previousBytes = removedSizes.reduce((sum, n) => sum + n, 0);
     const added = (data?.length ?? 0) - previousBytes;
-    const artwork = { ...settings.artwork };
-    delete artwork[role];
     const reserved = Math.max(added, 0);
     const writing = ev.owner ? data?.length ?? 0 : 0;
     if (data) {
       const full = (added > 0 && organiserLimit(ev, added)) || diskLimit(ev, data.length)
         || (ev.bytes + added > MAX_STORAGE_BYTES ? 'Storage limit reached.' : '');
       if (full) return rejectWrite(res, 507, full);
-      artwork[role] = artName(role, image.ext);
     }
-    const updated = { ...settings, artwork };
+    const updated = { ...settings };
+    if (Object.keys(artwork).length) updated.artwork = artwork;
+    else delete updated.artwork;
     const next = { ...registry, events: registry.events.map(e => e === settings ? updated : e) };
     ev.bytes += reserved;
     diskBytesInFlight += writing;
     try {
       if (data) {
         await fsp.mkdir(dir, { recursive: true });
-        await fsp.writeFile(path.join(dir, artwork[role]), data, { flag: 'wx' });
+        await fsp.writeFile(path.join(dir, nextName), data, { flag: 'wx' });
       }
       await saveEvents(organiser ? organiser.file : SETTINGS_FILE, next);
     } catch (err) {
       ev.bytes -= reserved;
-      if (data) await fsp.rm(path.join(dir, artwork[role]), { force: true });
+      if (data) await fsp.rm(path.join(dir, nextName), { force: true });
       throw err;
     } finally { diskBytesInFlight -= writing; }
     if (organiser) organiser.registry = next;
     Object.assign(ev, eventFields(ev.slug, updated), organiser ? {} : { registry: next });
     ev.bytes += added - reserved;
-    if (previous) await fsp.rm(path.join(dir, previous), { force: true });
-    sendJson(res, 200, { name: artwork[role] ?? null });
+    await Promise.all(removing.map(f => fsp.rm(path.join(dir, f), { force: true })));
+    sendJson(res, 200, { name: nextName });
   } finally {
     if (organiser) organiser.saving = false;
     else savingEvent = false;
@@ -1374,7 +1442,10 @@ async function* tarStream(sessions, manifestBuf, nowSec, root) {
   yield Buffer.alloc(1024); // two zero blocks terminate the archive
 }
 
-const layoutSize = () => ({ ...baseConfig.layout, ...baseConfig.styles?.[0]?.layout });
+const layoutSize = (sizeId) => {
+  const style = sizeId && sizeId !== 'all' ? baseConfig.styles?.find(s => s.id === sizeId) : baseConfig.styles?.[0];
+  return { ...baseConfig.layout, ...style?.layout };
+};
 
 function organiserBase() {
   const { layout, styles, art, defaultStyle, theme, accent, page, strip } = baseConfig;
@@ -1394,14 +1465,65 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
   const divisor = (a, b) => b ? divisor(b, a % b) : a;
   const ratio = `${W / divisor(W, H)}:${H / divisor(W, H)}`;
   // `<` is escaped so no saved name can close the script element.
-  const previewData = JSON.stringify({ base: organiser ? organiserBase() : baseConfig, baseSlug: organiser ? undefined : BASE_SLUG, artwork: settings?.artwork || {}, size: { W, H } }).replace(/</g, '\\u003c');
-  const artRow = (role, title, note, accept) => `<div class="art-row" data-role="${role}">
-          <label for="art-${role}">${title} <span class="dim">${note}</span></label>
-          <input type="file" id="art-${role}" accept="${accept}">
+  const shownBase = organiser ? organiserBase() : baseConfig;
+  const previewData = JSON.stringify({ base: shownBase, baseSlug: organiser ? undefined : BASE_SLUG, artwork: settings?.artwork || {}, maxDesigns: MAX_ART_DESIGNS, size: { W, H } }).replace(/</g, '\\u003c');
+  const styles = shownBase.styles?.length ? shownBase.styles : [{ id: 'default', label: '' }];
+  const savedAll = Boolean(settings?.artwork?.bg || settings?.artwork?.fg);
+  const savedDesignsFor = (id) => settings?.artwork?.sizes?.[id] || [];
+  const artRow = (sizeId, designId, role, title, note, accept) => {
+    const inputId = designId ? `art-${escapeHtml(sizeId)}-${escapeHtml(designId)}-${role}` : `art-${escapeHtml(sizeId)}-${role}`;
+    const designAttr = designId ? ` data-design="${escapeHtml(designId)}"` : '';
+    return `<div class="art-row" data-size="${escapeHtml(sizeId)}"${designAttr} data-role="${role}">
+          <label for="${inputId}">${title} <span class="dim">${note}</span></label>
+          <input type="file" id="${inputId}" accept="${accept}">
           <button class="ghost" type="button" hidden>Remove ${title.toLowerCase()}</button>
           <p class="art-note" role="status"></p>
         </div>`;
-  return `<section class="event-setup" aria-labelledby="setupTitle">
+  };
+  const artPair = (sizeId, designId = '') => `${artRow(sizeId, designId, 'bg', 'Background', 'behind the photos', 'image/jpeg,image/png,image/webp')}
+        ${artRow(sizeId, designId, 'fg', 'Overlay', 'on top, optional', 'image/png,image/webp')}`;
+  const designCard = (sizeId, designId, index, total) => `<div class="art-design" data-design="${escapeHtml(designId)}">
+                <div class="art-design-head"${total < 2 ? ' hidden' : ''}>
+                  <span class="art-design-title">Design ${index + 1}</span>
+                  <button class="ghost art-remove-design" type="button">Remove design</button>
+                </div>
+                ${artPair(sizeId, designId)}
+              </div>`;
+  const sizeDesignsHtml = (sizeId) => {
+    const savedList = savedDesignsFor(sizeId);
+    const list = savedList.length ? savedList : [{ id: 'd1' }];
+    return `<div class="art-designs">${list.map((d, i) => designCard(sizeId, d.id, i, list.length)).join('')}</div>
+              <template>${designCard(sizeId, 'd1', 0, 1)}</template>
+              <p class="art-group-note dim" role="status"></p>
+              <button class="ghost art-add-design" type="button"${savedList.length ? '' : ' hidden'}${list.length >= MAX_ART_DESIGNS ? ' disabled' : ''}>Add design</button>`;
+  };
+  const groupsHtml = `${styles.map(({ id, label }) => {
+    const title = label || 'Strip artwork';
+    return `<div class="art-group" data-size="${escapeHtml(id)}">
+              <div class="art-group-head">
+                <div>
+                  <h3>${escapeHtml(title)}</h3>
+                  <p class="art-using dim"></p>
+                </div>
+                <button class="ghost art-template" type="button" data-template="${escapeHtml(id)}" aria-label="Download template for ${escapeHtml(title)}">Download template</button>
+              </div>
+              ${sizeDesignsHtml(id)}
+            </div>`;
+  }).join('')}
+            <details class="art-group art-fallback" data-size="all"${savedAll ? ' open' : ''}>
+              <summary>
+                <span class="art-group-title">All sizes fallback</span>
+                <span class="art-using dim"></span>
+              </summary>
+              <div class="art-fallback-body">
+                <div class="art-group-head">
+                  <p class="dim">Used by any size with no artwork of its own.</p>
+                  <button class="ghost art-template" type="button" data-template="" aria-label="Download template for all sizes">Download template</button>
+                </div>
+                ${artPair('all')}
+              </div>
+            </details>`;
+  return `<section class="event-setup" aria-labelledby="setupTitle" style="--strip-aspect: ${W} / ${H}">
     <div class="setup-heading">
       <h1 id="setupTitle">Event setup</h1>
       ${alternatives.length ? `<form id="switchEvent" method="post" action="/admin/event">
@@ -1446,25 +1568,25 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
         <label>Paper colour<input name="paperColor" type="color" value="${escapeHtml(settings.paperColor || config.art?.paperColor || '#ffffff')}"></label>
       </div>
       <fieldset class="own-art" id="ownArt"><legend>Your own artwork</legend>
-        <ol class="art-steps">
-          <li class="art-templates">
-            <h2>Download the template</h2>
-            <p>A ${W} × ${H} px (${ratio}) PNG that marks where photos and text go.</p>
-            <div id="templateButtons"></div>
+        <p class="dim own-art-lead">Export at ${W} × ${H} px (${ratio}) with the template hidden. Up to ${MAX_ART_DESIGNS} designs per size. An overlay replaces the printed event name.</p>
+        <div class="own-art-body">
+          <div class="art-groups" id="artGroups">
+            ${groupsHtml}
             <p class="dim" id="templateNote" role="status"></p>
-          </li>
-          <li>
-            <h2>Design over it</h2>
-            <p>Use Canva or similar. Hide the template layer, then export at the same size.</p>
-          </li>
-          <li>
-            <h2>Upload your artwork</h2>
-            <p class="dim" id="artHelp">Other shapes are cropped (background) or stretched (overlay).</p>
-        ${artRow('bg', 'Background', 'behind the photos', 'image/jpeg,image/png,image/webp')}
-        ${artRow('fg', 'Overlay', 'on top, optional', 'image/png,image/webp')}
-        <p class="dim">An overlay replaces the printed event name, so draw your title into it. Paper colour sets whether the date prints light or dark.</p>
-          </li>
-        </ol>
+          </div>
+          <aside class="art-demo" aria-labelledby="artDemoTitle">
+            <div class="art-demo-head">
+              <h2 id="artDemoTitle">How layers stack</h2>
+              <p class="dim" id="artDemoSize"></p>
+            </div>
+            <ol class="art-demo-grid">
+              <li><div class="art-demo-frame"><img id="demoBg" alt="Example background layer" hidden></div><span>1. Background</span></li>
+              <li><div class="art-demo-frame"><img id="demoPhotos" alt="Example photos layer" hidden></div><span>2. Photos</span></li>
+              <li><div class="art-demo-frame art-demo-checker"><img id="demoFg" alt="Example transparent overlay" hidden></div><span>3. Overlay</span></li>
+              <li><div class="art-demo-frame"><img id="demoStrip" alt="Finished example strip" hidden></div><span>4. Finished strip</span></li>
+            </ol>
+          </aside>
+        </div>
       </fieldset>
       <input type="hidden" name="frame" value="${escapeHtml(settings.frame || config.strip?.frame || 'minimal')}">
       <div class="setup-actions">
@@ -1803,8 +1925,8 @@ const server = http.createServer({
         return redirect(res, '/admin/login');
       }
       const save = p === '/admin/event' && req.method === 'POST';
-      const art = p.match(/^\/admin\/artwork\/([^/]+)\/([^/]+)$/);
-      const artWrite = art && ART_ROLES.includes(art[2]) && (req.method === 'PUT' || req.method === 'DELETE');
+      const artGet = req.method === 'GET' && p.match(/^\/admin\/artwork\/([^/]+)\/([^/]+)$/);
+      const artWrite = parseArtworkWrite(p, req.method);
       if (!save && !artWrite && req.method !== 'GET') return notFound(res);
 
       const { status, organiser } = adminAuth(req);
@@ -1821,15 +1943,16 @@ const server = http.createServer({
       }
 
       if (save) return await handleEventSetup(req, res, organiser);
-      if (art) {
-        const ev = adminEvent(organiser, art[1]);
+      if (artWrite || artGet) {
+        const slug = artWrite ? artWrite.slug : artGet[1];
+        const ev = adminEvent(organiser, slug);
         if (!ev) return notFound(res);
         if (artWrite) {
           if (crossSite(req)) return rejectWrite(res, 403, 'Open setup on the booth server.');
-          return await limitedWrite(req, res, ev, () => limitedArtwork(req, res, organiser, ev, art[2]));
+          return await limitedWrite(req, res, ev, () => limitedArtwork(req, res, organiser, ev, artWrite));
         }
-        if (!ART_FILE_RE.test(art[2])) return notFound(res);
-        return await sendFile(res, path.join(ev.dir, ART_DIR, art[2]),
+        if (!ART_FILE_RE.test(artGet[2])) return notFound(res);
+        return await sendFile(res, path.join(ev.dir, ART_DIR, artGet[2]),
           { cache: google ? 'no-store' : 'private, max-age=31536000, immutable' });
       }
       if (p === '/admin' || p === '/admin/') return await handleAdminIndex(req, res, organiser);

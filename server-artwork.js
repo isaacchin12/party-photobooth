@@ -9,8 +9,24 @@ export const ART_FILE_RE = /^art-(?:bg|fg)-[a-f0-9]{24}\.(?:png|jpg)$/;
 // Above a 2048 x 2048 or 1436 x 3600 RGBA PNG (16.8 and 20.7 MB raw).
 export const MAX_ART_UPLOAD_BYTES = 20 * 1024 * 1024;
 export const MAX_ART_EDGE = 2048; // longest edge, unless the event layout is larger
+export const MAX_ART_DESIGNS = 4;
+export const DESIGN_ID_RE = /^d[1-9]\d?$/;
 
 export const artName = (role, ext) => `art-${role}-${crypto.randomBytes(12).toString('hex')}.${ext}`;
+
+export function usedArtworkFiles(artwork) {
+  const used = new Set();
+  if (!artwork || typeof artwork !== 'object') return used;
+  const addPair = (pair) => {
+    if (!pair || typeof pair !== 'object') return;
+    for (const role of ART_ROLES) if (typeof pair[role] === 'string') used.add(pair[role]);
+  };
+  addPair(artwork);
+  for (const entry of Object.values(artwork.sizes || {})) {
+    for (const design of entry) addPair(design);
+  }
+  return used;
+}
 
 function pngSize(data) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);

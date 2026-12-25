@@ -4,6 +4,7 @@ let EVENT = null;
 // The strip style the picker has selected (one of EVENT.styles). A session
 // freezes its own copy in state.sessionStyle at Start — see sessionStyle().
 let STYLE = null;
+const pendingArt = new Set();
 
 // An event either lists guest-pickable `styles` (each with its own layout
 // and art), or has a single top-level `layout` + `art`. Both are
@@ -16,7 +17,7 @@ async function loadEvent() {
 }
 
 function normalizeEvent(cfg) {
-  const list = cfg.styles?.length ? cfg.styles : [{ id: 'default', label: '' }];
+  const list = cfg.styles?.length ? cfg.styles : [{ id: 'default', label: '', designs: cfg.designs }];
   cfg.styles = list.map((s) => {
     const L = { ...cfg.layout, ...s.layout };
     L.COLS = L.COLS || 1;
@@ -41,7 +42,13 @@ function normalizeEvent(cfg) {
       console.warn(`Unknown artwork pack "${art.preset}" for style "${s.id}"`);
       delete art.preset;
     }
-    return { ...s, layout: L, art };
+    const designs = !pack && s.designs?.length > 1
+      ? s.designs.map((d) => ({ ...art, id: d.id, bg: d.bg || null, fg: d.fg || null }))
+      : null;
+    const normalized = { ...s, layout: L, art: designs ? designs[0] : art };
+    if (designs) normalized.designs = designs;
+    else delete normalized.designs;
+    return normalized;
   });
   const { W, H } = cfg.styles[0].layout;
   if (cfg.styles.some((s) => s.layout.W * H !== s.layout.H * W)) {
@@ -145,25 +152,35 @@ function applyEvent(cfg) {
   // it behind dark text; it washes out white footer text on dark art.
   bgScrimToggle.checked = art.scrim ?? true;
 
-  const saved = (() => { try { return localStorage.getItem(`booth-style:${cfg.slug}`); } catch (_) { return null; } })();
-  const initial = cfg.styles.find((s) => s.id === saved)
-    || cfg.styles.find((s) => s.id === cfg.defaultStyle)
-    || cfg.styles[0];
   buildStylePicker(cfg.styles);
-  applyStyle(initial);
+  applyStyle(startingStyle(cfg));
 
   if (art.emojiIcon) setEmojiIcon(art.emojiIcon);
   refreshStartBtn();
 }
 
-// Points the preview, the camera box and the art at one strip style. The
-// preview's slot positions and band sizes are computed from the same layout
+function startingStyle(cfg) {
+  const saved = (() => { try { return localStorage.getItem(`booth-style:${cfg.slug}`); } catch (_) { return null; } })();
+  return cfg.styles.find((s) => s.id === saved)
+    || cfg.styles.find((s) => s.id === cfg.defaultStyle)
+    || cfg.styles[0];
+}
+
+function savedDesign(slug, styleId) {
+  try { return localStorage.getItem(`booth-design:${slug}:${styleId}`); } catch (_) { return null; }
+}
+
+// Points the preview, the camera box and the art at one strip style (and optional design).
+// The preview's slot positions and band sizes are computed from the same layout
 // numbers composeStrip() draws with.
-function applyStyle(style) {
-  STYLE = style;
+function applyStyle(style, designId) {
+  const baseStyle = EVENT?.styles?.find((s) => s.id === style.id) || style;
+  const wanted = designId ?? style.designId ?? (EVENT ? savedDesign(EVENT.slug, baseStyle.id) : null);
+  const design = baseStyle.designs?.find((d) => d.id === wanted) || baseStyle.designs?.[0] || null;
+  const art = design || style.art || {};
+  STYLE = design ? { ...baseStyle, designId: design.id, art } : { ...baseStyle, art };
   const root = document.documentElement;
-  const L = style.layout;
-  const art = style.art || {};
+  const L = STYLE.layout;
   const pct = (n, of) => `${(n / of) * 100}%`;
 
   state.bgDataUrl = resolveArtUrl(art.bg);
@@ -197,16 +214,99 @@ function applyStyle(style) {
     slot.style.height = pct(r.h, L.H);
   });
 
-  stylePicker.querySelectorAll('button').forEach((b) => {
-    b.setAttribute('aria-pressed', String(b.dataset.style === style.id));
+  stylePicker.querySelectorAll('.style-choice').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.style === baseStyle.id));
   });
-  try { localStorage.setItem(`booth-style:${EVENT.slug}`, style.id); } catch (_) {}
+  syncDesignPicker(baseStyle, design?.id);
+  try {
+    localStorage.setItem(`booth-style:${EVENT.slug}`, baseStyle.id);
+    if (design) localStorage.setItem(`booth-design:${EVENT.slug}:${baseStyle.id}`, design.id);
+  } catch (_) {}
   syncPreview();
   refreshStripResolutionWarning();
 }
 
-// One button per style, each with a tiny drawing of its layout. Hidden when
-// the event has a single style.
+// Small design thumbnails appear only when the active strip size has more than one design.
+function syncDesignPicker(style, activeDesignId) {
+  const existing = [...stylePicker.querySelectorAll('.design-picker')];
+  const designs = style.designs;
+  if (!designs || designs.length < 2) {
+    existing.forEach((el) => el.remove());
+    return;
+  }
+  let row = existing[0];
+  if (!row) {
+    row = document.createElement('div');
+    row.className = 'design-picker';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Choose a design');
+    stylePicker.appendChild(row);
+  }
+  if (row.dataset.forStyle !== style.id || row.children?.length !== designs.length) {
+    row.dataset.forStyle = style.id;
+    row.replaceChildren();
+    const L = style.layout;
+    const rects = photoRects(L);
+    designs.forEach((d, index) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'design-choice';
+      b.dataset.design = d.id;
+      const sizeName = style.label || 'Strip';
+      b.setAttribute('aria-label', `${sizeName} design ${index + 1} of ${designs.length}`);
+      b.title = `Design ${index + 1}`;
+
+      const thumb = document.createElement('span');
+      thumb.className = 'design-thumb';
+      thumb.style.aspectRatio = `${L.W} / ${L.H}`;
+      thumb.style.backgroundColor = d.paperColor || '#ffffff';
+
+      if (d.bg) {
+        const bg = document.createElement('span');
+        bg.className = 'design-thumb-bg';
+        thumb.appendChild(bg);
+      }
+      for (const r of rects) {
+        const w = document.createElement('i');
+        w.style.left = `${(r.x / L.W) * 100}%`;
+        w.style.top = `${(r.y / L.H) * 100}%`;
+        w.style.width = `${(r.w / L.W) * 100}%`;
+        w.style.height = `${(r.h / L.H) * 100}%`;
+        thumb.appendChild(w);
+      }
+      if (d.fg) {
+        const fg = document.createElement('img');
+        fg.className = 'design-thumb-fg';
+        fg.alt = '';
+        thumb.appendChild(fg);
+      }
+      b.appendChild(thumb);
+      b.addEventListener('click', () => {
+        if (state.isCapturing || state.photos.length) return;
+        applyStyle(style, d.id);
+      });
+      row.appendChild(b);
+    });
+  }
+  stylePicker.querySelectorAll('.design-choice').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.design === activeDesignId));
+  });
+  paintDesignThumbs();
+  refreshStylePicker();
+}
+
+function paintDesignThumbs() {
+  stylePicker.querySelectorAll('.design-choice').forEach((b) => {
+    const design = STYLE.designs?.find((d) => d.id === b.dataset.design);
+    const bg = b.querySelector('.design-thumb-bg');
+    const fg = b.querySelector('.design-thumb-fg');
+    const bgUrl = resolveArtUrl(design?.bg);
+    const fgUrl = resolveArtUrl(design?.fg);
+    if (bg && bgUrl && !pendingArt.has(bgUrl)) bg.style.backgroundImage = `url(${bgUrl})`;
+    if (fg && fgUrl && !pendingArt.has(fgUrl) && fg.getAttribute('src') !== fgUrl) fg.src = fgUrl;
+  });
+}
+
 function buildStylePicker(styles) {
   stylePicker.replaceChildren();
   if (styles.length < 2) return;

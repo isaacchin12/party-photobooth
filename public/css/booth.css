@@ -382,6 +382,77 @@ body {
 .style-icon { position: relative; height: 26px; border: 1px solid currentColor; border-radius: 2px; }
 .style-icon i { position: absolute; background: currentColor; }
 
+.design-picker {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.design-choice {
+  position: relative;
+  flex: 0 1 46px;
+  min-width: 44px;
+  min-height: 58px;
+  padding: 4px;
+  border-color: var(--control-border);
+  background: var(--bg);
+  color: var(--fg);
+}
+.design-choice[aria-pressed="true"] {
+  border-color: var(--fg);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--fg);
+}
+.design-choice[aria-pressed="true"]::after {
+  content: '';
+  position: absolute;
+  inset: 5px 5px auto auto;
+  z-index: 2;
+  width: 9px;
+  height: 5px;
+  border: solid var(--bg);
+  border-width: 0 0 2px 2px;
+  transform: rotate(-45deg);
+}
+.design-choice[aria-pressed="true"]::before {
+  content: '';
+  position: absolute;
+  inset: 2px 2px auto auto;
+  z-index: 1;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--fg);
+}
+.design-thumb {
+  position: relative;
+  height: 48px;
+  border-radius: 2px;
+  outline: 1px solid oklch(0 0 0 / 0.14);
+  outline-offset: -1px;
+  overflow: hidden;
+}
+.design-thumb-bg {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+}
+.design-thumb i {
+  position: absolute;
+  background: rgb(20 20 24 / 0.34);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.36);
+}
+.design-thumb-fg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+}
+
 /* Strip layout is absolutely-positioned as percentages of the export
    canvas, from the --strip-* variables set by applyEvent() — the same
    layout numbers composeStrip() uses, so the foreground overlay lands on

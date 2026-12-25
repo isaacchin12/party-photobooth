@@ -1093,3 +1093,203 @@ test('without Google sign-in the operator keeps cached previews and the booth li
   const session = await (await createSession(await booth('fixture-booth-token'), 'example')).json();
   assert.match(await (await fetch(`${origin}/s/${session.id}`)).text(), /Back to booth/);
 });
+
+test('events saved before per-size artwork load unchanged with their images as the all-sizes artwork', async () => {
+  const dir = path.join(root, 'legacy-own-art');
+  const slug = 'party-0123456789abcdef01234567';
+  const legacyBg = 'art-bg-111111111111111111111111.jpg';
+  const legacyFg = 'art-fg-222222222222222222222222.png';
+  const orgId = crypto.createHash('sha256').update('legacy-host').digest('hex').slice(0, 32);
+  const orgFile = path.join(dir, '.organisers', `${orgId}.json`);
+  const legacyRecord = {
+    email: 'legacy-host@example.com',
+    active: slug,
+    events: [{
+      ...settings,
+      art: 'own',
+      slug,
+      name: 'Legacy Gala',
+      artwork: { bg: legacyBg, fg: legacyFg },
+    }],
+  };
+  await fs.mkdir(path.join(dir, '.organisers'), { recursive: true });
+  await fs.mkdir(path.join(dir, slug, '.art'), { recursive: true });
+  await fs.writeFile(orgFile, JSON.stringify(legacyRecord));
+  const bgBytes = jpeg(1080, 1920);
+  const fgBytes = png(1080, 1920);
+  await fs.writeFile(path.join(dir, slug, '.art', legacyBg), bgBytes);
+  await fs.writeFile(path.join(dir, slug, '.art', legacyFg), fgBytes);
+
+  await start('legacy-own-art');
+  // No manual migration: the stored file is untouched on boot.
+  assert.deepEqual(JSON.parse(await fs.readFile(orgFile, 'utf8')), legacyRecord);
+
+  const owner = await organiser('legacy-host');
+  const page = await adminPage(owner);
+  assert.match(page, /<details class="art-group art-fallback" data-size="all" open>/);
+  const setupArtwork = (html) => JSON.parse(html.match(/<script type="application\/json" id="setupData">([^<]*)<\/script>/)[1]).artwork;
+  assert.deepEqual(setupArtwork(page), { bg: legacyBg, fg: legacyFg });
+
+  const code = page.match(/id="boothCode">([0-9A-F-]+)<\/code>/)[1];
+  const device = await booth(code);
+  const loaded = await boothConfig(device);
+  assert.equal(loaded.art.bg, legacyBg);
+  assert.equal(loaded.art.fg, legacyFg);
+  assert.equal(loaded.art.bgZoom, 1);
+  assert.equal(loaded.art.scrim, false);
+  assert.equal(loaded.art.paperUnderlay, true);
+  assert.deepEqual(loaded.styles.map((s) => s.art), [undefined, undefined, undefined]);
+  assert.deepEqual(Buffer.from(await (await fetch(`${origin}/event/${legacyBg}`, { headers: device })).arrayBuffer()), bgBytes);
+  assert.deepEqual(Buffer.from(await (await fetch(`${origin}/event/${legacyFg}`, { headers: device })).arrayBuffer()), fgBytes);
+
+  // Overriding 4up gives 4up its own background (without inheriting the old overlay),
+  // while 2up and 3up keep the all-sizes artwork.
+  const custom4 = (await (await putArt(owner, slug, '4up/d1/bg', png(1080, 1920))).json()).name;
+  const updated = await boothConfig(device);
+  assert.equal(updated.art.bg, legacyBg);
+  assert.equal(updated.art.fg, legacyFg);
+  assert.equal(updated.styles[0].art, undefined);
+  assert.equal(updated.styles[1].art, undefined);
+  assert.deepEqual(updated.styles[2].art, { bg: custom4, fg: null });
+  assert.deepEqual(setupArtwork(await adminPage(owner)), {
+    bg: legacyBg, fg: legacyFg, sizes: { '4up': [{ id: 'd1', bg: custom4 }] },
+  });
+});
+
+test('per-size artwork validates size IDs, shares the storage allowance and cleans up removed files', async () => {
+  await start('per-size-art', { ORGANISER_MAX_STORAGE_BYTES: '9000' });
+  const owner = await organiser('size-owner');
+  const { slug, code } = await ownArtEvent(owner, 'Per Size');
+  const device = await booth(code);
+
+  for (const bad of ['5up/d1/bg', 'default/d1/bg', 'constructor/d1/bg', '__proto__/d1/bg', '2up/d1/logo', 'all/d1/bg', 'logo', '2up/bg', 'all/bg']) {
+    assert.equal((await putArt(owner, slug, bad, png(10, 10))).status, 404, bad);
+    assert.equal((await removeArt(owner, slug, bad)).status, 404, bad);
+  }
+  assert.equal((await putArt({}, slug, '2up/d1/bg', png(10, 10))).status, 401);
+  assert.equal((await putArt(await organiser('stranger'), slug, '2up/d1/bg', png(10, 10))).status, 404);
+
+  const bg2 = (await (await putArt(owner, slug, '2up/d1/bg', png(10, 10, 3000))).json()).name;
+  const fg2 = (await (await putArt(owner, slug, '2up/d1/fg', png(10, 10, 2000))).json()).name;
+  const bgAll = (await (await putArt(owner, slug, 'bg', png(10, 10, 2500))).json()).name;
+
+  // Quota spans all sizes plus the all-sizes fallback.
+  assert.equal((await putArt(owner, slug, '3up/d1/bg', png(10, 10, 2000))).status, 507);
+
+  let config = await boothConfig(device);
+  assert.equal(config.art.bg, bgAll);
+  assert.deepEqual(config.styles.find((s) => s.id === '2up').art, { bg: bg2, fg: fg2 });
+  assert.equal(config.styles.find((s) => s.id === '3up').art, undefined);
+  for (const file of [bg2, fg2, bgAll]) {
+    assert.equal((await fetch(`${origin}/event/${file}`, { headers: device })).status, 200);
+  }
+
+  // Removing 2up's artwork deletes its files and frees quota so 3up can upload.
+  assert.equal((await removeArt(owner, slug, '2up/d1/bg')).status, 200);
+  assert.equal((await removeArt(owner, slug, '2up/d1/fg')).status, 200);
+  assert.equal((await fetch(`${origin}/event/${bg2}`, { headers: device })).status, 404);
+  assert.deepEqual(await artFiles(slug), [bgAll]);
+
+  const bg3 = (await (await putArt(owner, slug, '3up/d1/bg', png(10, 10, 2000))).json()).name;
+  config = await boothConfig(device);
+  assert.equal(config.styles.find((s) => s.id === '2up').art, undefined);
+  assert.deepEqual(config.styles.find((s) => s.id === '3up').art, { bg: bg3, fg: null });
+  assert.deepEqual((await artFiles(slug)).sort(), [bgAll, bg3].sort());
+});
+
+test('several designs stay private, count toward the same quota and free space when removed', async () => {
+  await start('size-designs', { ORGANISER_MAX_STORAGE_BYTES: '9000' });
+  let owner = await organiser('design-owner');
+  const { slug, code } = await ownArtEvent(owner, 'More designs');
+  const device = await booth(code);
+  const other = await organiser('design-stranger');
+  const { code: otherCode } = await ownArtEvent(other, 'Other event');
+  const otherDevice = await booth(otherCode);
+  const image = png(10, 10, 1400);
+
+  const saveImage = async (target, body = image) => {
+    const response = await putArt(owner, slug, target, body);
+    assert.equal(response.status, 200, target);
+    return (await response.json()).name;
+  };
+  const config2up = async () => (await boothConfig(device)).styles.find((s) => s.id === '2up');
+
+  const first = await saveImage('2up/d1/bg');
+  assert.equal((await config2up()).designs, undefined);
+  assert.equal((await putArt(owner, slug, '2up/d02/bg', image)).status, 404);
+  assert.equal((await putArt(owner, slug, '2up/d2/fg', image)).status, 400);
+  assert.equal((await putArt(other, slug, '2up/d2/bg', image)).status, 404);
+
+  const second = await saveImage('2up/d2/bg');
+  const overlay = await saveImage('2up/d2/fg');
+  await saveImage('2up/d3/bg');
+  await saveImage('2up/d4/bg');
+  assert.equal((await putArt(owner, slug, '2up/d5/bg', image)).status, 400);
+  assert.equal((await putArt(owner, slug, '3up/d1/bg', png(10, 10, 2000))).status, 507);
+  const style = await config2up();
+  assert.equal(style.designs.length, 4);
+  assert.deepEqual(style.designs.slice(0, 2), [
+    { id: 'd1', bg: first, fg: null },
+    { id: 'd2', bg: second, fg: overlay },
+  ]);
+  for (const file of [second, overlay]) {
+    assert.equal((await fetch(`${origin}/event/${file}`, { headers: device })).status, 200);
+    assert.equal((await fetch(`${origin}/event/${file}`, { headers: otherDevice })).status, 404);
+  }
+
+  await stop();
+  await start('size-designs', { ORGANISER_MAX_STORAGE_BYTES: '9000' });
+  owner = await organiser('design-owner');
+  const reloaded = await config2up();
+  assert.deepEqual(reloaded.designs, style.designs);
+  assert.equal((await removeArt(owner, slug, '2up/d2/bg')).status, 400);
+  assert.equal((await removeArt(owner, slug, '2up/d2')).status, 200);
+  assert.deepEqual((await config2up()).designs.map((d) => d.id), ['d1', 'd3', 'd4']);
+  const files = await artFiles(slug);
+  assert.ok(!files.includes(second) && !files.includes(overlay));
+  await saveImage('3up/d1/bg', png(10, 10, 2000));
+});
+
+test('the only design left for a size may be an overlay alone, whatever its id', async () => {
+  await start('sole-design');
+  const owner = await organiser('sole-owner');
+  const { slug, code } = await ownArtEvent(owner, 'Sole design');
+  const device = await booth(code);
+  const put = async (target) => (await putArt(owner, slug, target, png(10, 10))).status;
+  assert.equal(await put('2up/d1/bg'), 200);
+  assert.equal(await put('2up/d2/bg'), 200);
+  assert.equal(await put('2up/d2/fg'), 200);
+  assert.equal((await removeArt(owner, slug, '2up/d1')).status, 200);
+  assert.equal((await removeArt(owner, slug, '2up/d2/bg')).status, 200);
+  const style = async () => (await boothConfig(device)).styles.find((s) => s.id === '2up');
+  assert.equal((await style()).art.bg, null);
+
+  assert.equal(await put('2up/d3/fg'), 400);
+  assert.equal(await put('2up/d3/bg'), 200);
+  assert.equal(await put('2up/d2/fg'), 200);
+  assert.deepEqual((await style()).designs.map((d) => d.id), ['d2', 'd3']);
+});
+
+test('saved artwork for a size the base event no longer has does not stop startup', async () => {
+  const dir = path.join(root, 'renamed-size');
+  const slug = 'party-0123456789abcdef01234567';
+  const gone = 'Six_Photo_Layout_From_Last_Season';
+  const artwork = { sizes: { [gone]: [{ id: 'd1', bg: 'art-bg-111111111111111111111111.jpg' }] } };
+  const orgId = crypto.createHash('sha256').update('renamed-host').digest('hex').slice(0, 32);
+  await fs.mkdir(path.join(dir, '.organisers'), { recursive: true });
+  await fs.mkdir(path.join(dir, '.events'), { recursive: true });
+  await fs.writeFile(path.join(dir, '.organisers', `${orgId}.json`), JSON.stringify({
+    email: 'renamed-host@example.com', active: slug,
+    events: [{ ...settings, art: 'own', slug, name: 'Old sizes', artwork }],
+  }));
+  await fs.writeFile(path.join(dir, '.events', 'example.json'), JSON.stringify({
+    active: 'example', events: [{ ...settings, art: 'own', slug: 'example', artwork }],
+  }));
+
+  await start('renamed-size');
+  const owner = await organiser('renamed-host');
+  const code = (await adminPage(owner)).match(/id="boothCode">([0-9A-F-]+)<\/code>/)[1];
+  const config = await boothConfig(await booth(code));
+  assert.equal(config.name, 'Old sizes');
+  assert.deepEqual(config.styles.map((s) => s.art), [undefined, undefined, undefined]);
+});

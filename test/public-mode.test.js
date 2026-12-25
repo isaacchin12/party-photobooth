@@ -997,20 +997,38 @@ test('try mode keeps the header links hidden over a finished strip until Done', 
   assert.deepEqual(hidden(), [false, false]);
 });
 
-test('a signed-out party booth keeps the event art for every layout', async () => {
+function thumbNode() {
+  const node = Object.assign(fakeElement(), { children: [], className: '', loads: [] });
+  Object.defineProperty(node, 'src', {
+    get: () => node.getAttribute('src') ?? undefined,
+    set: (value) => { node.loads.push(value); node.setAttribute('src', value); },
+  });
+  node.appendChild = (child) => { child.parent = node; node.children.push(child); return child; };
+  node.replaceChildren = () => { node.children = []; };
+  node.remove = () => { node.parent.children = node.parent.children.filter((child) => child !== node); };
+  node.querySelectorAll = (selector) => node.children.flatMap((child) => [
+    ...(child.className === selector.slice(1) ? [child] : []), ...child.querySelectorAll(selector),
+  ]);
+  node.querySelector = (selector) => node.querySelectorAll(selector)[0] || null;
+  return node;
+}
+
+async function artworkBooth(fetch, extra = {}) {
   const scripts = await Promise.all(['branding', 'main'].map(
     name => fs.readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'),
   ));
-  let signedIn = true;
   const context = vm.createContext({
     document: { body: fakeElement() },
     window: { addEventListener() {} },
     AbortController, setTimeout, clearTimeout,
     URL: { createObjectURL: (blob) => `blob:${blob.label}` },
-    fetch: async (url) => (signedIn ? { ok: true, blob: async () => ({ label: url }) } : { ok: false, status: 401 }),
+    fetch,
+    state: {},
+    stylePicker: thumbNode(),
     findArtPack: () => null,
     startSession() {}, resetSession() {}, downloadGif() {}, initGallery() {}, refreshStartBtn() {},
     initCameraLifecycle() {}, startCamera() {}, preloadGifWorker() {},
+    ...extra,
   });
   for (const id of [
     'inputTag', 'inputTitle', 'inputSubtitle', 'inputFooter', 'inputDate', 'frameStyle',
@@ -1019,7 +1037,21 @@ test('a signed-out party booth keeps the event art for every layout', async () =
   ]) context[id] = fakeElement();
   vm.runInContext(scripts[0], context);
   vm.runInContext(scripts[1].replace(/^init\(\);$/m, ''), context);
-  const layout = { W: 9, H: 16, SIDE_PAD: 0, HEADER_H: 1, PHOTO_H: 4, PHOTO_GAP: 0, FOOTER_H: 3 };
+  return context;
+}
+
+const artworkLayout = { W: 9, H: 16, SIDE_PAD: 0, HEADER_H: 1, PHOTO_H: 4, PHOTO_GAP: 0, FOOTER_H: 3 };
+const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+const applyStubs = () => ({
+  document: { body: fakeElement(), documentElement: fakeElement(), createElement: thumbNode }, slots: [], dots: [],
+  syncPreview() {}, refreshStripResolutionWarning() {}, refreshStylePicker() {},
+});
+
+test('a signed-out party booth keeps the event art for every layout', async () => {
+  let signedIn = true;
+  const context = await artworkBooth(async (url) => (signedIn
+    ? { ok: true, blob: async () => ({ label: url }) } : { ok: false, status: 401 }));
+  const layout = artworkLayout;
   context.config = {
     layout, art: { bg: 'strip-bg.png' },
     styles: [
@@ -1029,12 +1061,9 @@ test('a signed-out party booth keeps the event art for every layout', async () =
     ],
   };
   await vm.runInContext('holdArtwork(normalizeEvent(config))', context);
+  await settled();
   signedIn = false;
-  Object.assign(context, {
-    document: { body: fakeElement(), documentElement: fakeElement() }, slots: [], dots: [],
-    stylePicker: { querySelectorAll: () => [] }, state: {},
-    syncPreview() {}, refreshStripResolutionWarning() {},
-  });
+  Object.assign(context, applyStubs());
   const urls = context.config.styles.map((style) => {
     context.applyStyle(style);
     return [context.state.bgDataUrl, context.state.fgDataUrl];
@@ -1044,6 +1073,153 @@ test('a signed-out party booth keeps the event art for every layout', async () =
     ['blob:/event/strip-bg.png', 'blob:/event/art-fg-0.png'],
     ['/art-packs/a.svg', null],
   ]);
+});
+
+test('party booth startup waits only for the starting design and picks up the rest as it lands', async () => {
+  const pending = new Map();
+  const fetched = [];
+  const local = { 'booth-style:party': '4up', 'booth-design:party:4up': 'd2' };
+  const blob = (url) => ({ ok: true, blob: async () => ({ label: url }) });
+  const context = await artworkBooth((url) => {
+    fetched.push(url);
+    return url.includes('start') ? Promise.resolve(blob(url)) : new Promise((resolve, reject) => pending.set(url, {
+      land: () => resolve(blob(url)), fail: () => reject(new Error('dropped')),
+    }));
+  }, { localStorage: { getItem: (key) => local[key] ?? null, setItem(key, value) { local[key] = value; } } });
+  const config = vm.runInContext('normalizeEvent', context)({
+    slug: 'party', layout: artworkLayout,
+    styles: [
+      { id: '2up', art: { bg: 'two.png' } },
+      { id: '4up', designs: [
+        { id: 'd1', bg: 'one.png', fg: 'one-fg.png' },
+        { id: 'd2', bg: 'start-bg.png', fg: 'start-fg.png' },
+        { id: 'd3', bg: 'lost.png', fg: 'lost-fg.png' },
+      ] },
+    ],
+  });
+  await context.holdArtwork(config);
+  const [two, four] = config.styles;
+  assert.deepEqual([four.designs[1].bg, four.designs[1].fg], ['blob:/event/start-bg.png', 'blob:/event/start-fg.png']);
+  assert.equal(two.art.bg, 'two.png');
+
+  const previews = [];
+  Object.assign(context, applyStubs(), { syncPreview: () => previews.push(context.state.bgDataUrl) });
+  const thumbs = () => context.stylePicker.querySelectorAll('.design-choice').map((choice) => [
+    choice.querySelector('.design-thumb-bg')?.style.backgroundImage,
+    choice.querySelector('.design-thumb-fg')?.src,
+  ]);
+  context.applyStyle(four);
+  assert.deepEqual(thumbs(), [
+    [undefined, undefined],
+    ['url(blob:/event/start-bg.png)', 'blob:/event/start-fg.png'],
+    [undefined, undefined],
+  ]);
+  pending.get('/event/lost.png').fail();
+  pending.get('/event/lost-fg.png').fail();
+  await settled();
+  pending.get('/event/one.png').land();
+  pending.get('/event/one-fg.png').land();
+  await settled();
+  const landed = [
+    ['url(blob:/event/one.png)', 'blob:/event/one-fg.png'],
+    ['url(blob:/event/start-bg.png)', 'blob:/event/start-fg.png'],
+    ['url(/event/lost.png)', '/event/lost-fg.png'],
+  ];
+  assert.deepEqual(thumbs(), landed);
+
+  context.applyStyle(two);
+  assert.equal(context.state.bgDataUrl, '/event/two.png');
+  pending.get('/event/two.png').land();
+  await settled();
+  assert.equal(context.state.bgDataUrl, 'blob:/event/two.png');
+  assert.equal(previews.at(-1), 'blob:/event/two.png');
+  context.applyStyle(four);
+  assert.deepEqual(thumbs(), landed);
+  const lostOverlay = () => context.stylePicker.querySelectorAll('.design-thumb-fg').at(-1).loads;
+  context.applyStyle(four);
+  assert.deepEqual(lostOverlay(), ['/event/lost-fg.png']);
+  assert.equal(new Set(fetched).size, fetched.length);
+});
+
+async function artworkPage(savedDesigns, cardIds) {
+  const admin = await fs.readFile(new URL('../public/js/admin.js', import.meta.url), 'utf8');
+  const elements = new Map();
+  const byId = (id) => elements.get(id) || elements.set(id, fakeElement()).get(id);
+  const rows = cardIds.flatMap((design) => ['bg', 'fg'].map((role) => {
+    const parts = { input: Object.assign(fakeElement(), { files: [] }), button: fakeElement(), '.art-note': fakeElement() };
+    return Object.assign(fakeElement(), { parts, dataset: { size: '2up', design, role }, querySelector: (q) => parts[q] });
+  }));
+  const fields = Object.fromEntries(['name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame', 'showName']
+    .map((key) => [key, Object.assign(fakeElement(), { value: key === 'art' ? 'own' : '' })]));
+  Object.assign(byId('eventSetup'), {
+    elements: fields, action: '/admin/event', querySelector: () => fakeElement(),
+    querySelectorAll: (q) => (q === '.art-row' ? rows : []),
+  });
+  byId('eventSetup').dataset.current = 'party';
+  byId('setupData').textContent = JSON.stringify({ base: {}, artwork: { sizes: { '2up': savedDesigns } }, size: { W: 9, H: 16 } });
+  byId('accentChoices').insertBefore = () => {};
+  byId('colourStyles').children = [];
+  byId('previewLayouts').children = [];
+  const renderer = Object.assign(fakeElement(), {
+    contentWindow: {
+      prepareArtwork: async () => ({ type: 'image/png' }),
+      renderStripPreview: () => new Promise(() => {}),
+    },
+    addEventListener: (_, loaded) => loaded(),
+  });
+  const writes = [];
+  const context = vm.createContext({
+    document: {
+      getElementById: byId, createElement: (tag) => (tag === 'iframe' ? renderer : fakeElement()),
+      body: fakeElement(), documentElement: fakeElement(), querySelectorAll: () => [],
+    },
+    PublicBooth: { PRESETS: [], ACCENT_SWATCHES: [] },
+    FormData: class { *[Symbol.iterator]() { for (const [key, field] of Object.entries(fields)) yield [key, field.value]; } },
+    URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} },
+    createImageBitmap: async () => ({ width: 9, height: 16 }),
+    URLSearchParams, setTimeout: () => {}, location: { search: '', replace() {} }, console,
+    fetch: async (url, options) => {
+      if (url.startsWith('/admin/artwork/') && options?.method) writes.push(`${options.method} ${url.split('/2up/')[1]}`);
+      return { ok: true, json: async () => ({ slug: 'party', name: 'saved.png' }), blob: async () => ({}) };
+    },
+  });
+  vm.runInContext(admin, context);
+  const row = (design, role) => rows.find((r) => r.dataset.design === design && r.dataset.role === role);
+  return {
+    writes, row,
+    async add(design, role) {
+      row(design, role).parts.input.files = [{ name: 'layer.png' }];
+      await row(design, role).parts.input.dispatch('change');
+      await settled();
+    },
+    remove: (design, role) => row(design, role).parts.button.click(),
+    save: () => byId('eventSetup').dispatch('submit'),
+  };
+}
+
+test('a sole design may drop its background and keep the overlay, a second design may not', async () => {
+  for (const [ids, restricted] of [[['d2'], false], [['d1', 'd2'], true]]) {
+    const page = await artworkPage(ids.map((id) => ({ id, bg: `${id}-bg.png`, fg: `${id}-fg.png` })), ids);
+    assert.equal(page.row('d2', 'bg').parts.button.hidden, restricted, ids.join('+'));
+  }
+});
+
+test('swapping a design’s only layer uploads first, so the design keeps its place', async () => {
+  const page = await artworkPage([{ id: 'd1', bg: 'one.png' }, { id: 'd2', bg: 'two.png', fg: 'two-fg.png' }], ['d1', 'd2']);
+  await page.add('d1', 'fg');
+  await page.remove('d1', 'bg');
+  await page.remove('d2', 'fg');
+  await page.save();
+  assert.deepEqual(page.writes, ['DELETE d2/fg', 'PUT d1/fg', 'DELETE d1/bg']);
+});
+
+test('a swapped design is finished before another design is added beside it', async () => {
+  const page = await artworkPage([{ id: 'd2', bg: 'two.png' }], ['d2', 'd3']);
+  await page.add('d2', 'fg');
+  await page.remove('d2', 'bg');
+  await page.add('d3', 'bg');
+  await page.save();
+  assert.deepEqual(page.writes, ['PUT d2/fg', 'DELETE d2/bg', 'PUT d3/bg']);
 });
 
 async function adminFixture() {
@@ -1057,7 +1233,7 @@ async function adminFixture() {
   const remove = fakeElement();
   const note = fakeElement();
   const row = Object.assign(fakeElement(), {
-    dataset: { role: 'bg' },
+    dataset: { size: 'all', role: 'bg' },
     querySelector: (query) => ({ input, button: remove, '.art-note': note })[query],
   });
   const form = byId('eventSetup');
@@ -1459,6 +1635,198 @@ test('Replace link confirms success beside the refreshed link', async () => {
   vm.runInContext(admin, context);
   assert.equal(byId('eventAccess').hidden, false);
   assert.match(byId('linkStatus').textContent, /link replaced/i);
+});
+
+test('setup groups track per-size fallback, switch preview and demo, and decide overlay name locking per size', async () => {
+  const { eventConfig } = await import('../public/js/event-config.js');
+  const [admin, branding] = await Promise.all(['admin', 'branding'].map((name) =>
+    fs.readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'),
+  ));
+  const base = JSON.parse(await fs.readFile(new URL('../events/example/config.json', import.meta.url), 'utf8'));
+  const elements = new Map();
+  const byId = (id) => elements.get(id) || elements.set(id, fakeElement()).get(id);
+  const fields = Object.fromEntries(['name', 'date', 'theme', 'accent', 'art', 'paperColor', 'frame']
+    .map((key) => [key, Object.assign(fakeElement(), { value: key === 'art' ? 'paper' : key === 'accent' || key === 'paperColor' ? '#ffffff' : 'minimal' })]));
+  fields.name.value = 'Summer Night';
+  fields.date.value = '2027-07-04';
+  fields.theme.value = 'dark';
+  fields.showName = Object.assign(fakeElement(), { checked: true });
+
+  const rows = [];
+  const groups = [];
+  const templates = [];
+  for (const [sizeId, tag] of [['2up', 'DIV'], ['3up', 'DIV'], ['4up', 'DIV'], ['all', 'DETAILS']]) {
+    const using = fakeElement();
+    const tpl = Object.assign(fakeElement(), { dataset: { template: sizeId === 'all' ? '' : sizeId } });
+    templates.push(tpl);
+    const groupRows = ['bg', 'fg'].map((role) => {
+      const input = Object.assign(fakeElement(), { files: [], value: '' });
+      const remove = fakeElement();
+      const note = fakeElement();
+      const row = Object.assign(fakeElement(), {
+        dataset: { size: sizeId, role, ...(sizeId === 'all' ? {} : { design: 'd1' }) },
+        querySelector: (q) => ({ input, button: remove, '.art-note': note })[q],
+      });
+      rows.push(row);
+      return row;
+    });
+    const group = Object.assign(fakeElement(), {
+      tagName: tag,
+      open: false,
+      dataset: { size: sizeId },
+      rows: groupRows,
+      using,
+      querySelector: (q) => (q === '.art-using' ? using : null),
+    });
+    groups.push(group);
+  }
+
+  const form = byId('eventSetup');
+  Object.assign(form, {
+    elements: fields,
+    action: '/admin/event',
+    querySelector: () => fakeElement(),
+    querySelectorAll: (q) => ({ '.art-row': rows, '.art-group': groups, '.art-template': templates })[q] || [],
+  });
+  form.dataset.current = 'party';
+  byId('showNameNote').textContent = 'Default name help';
+  byId('setupData').textContent = JSON.stringify({ base, baseSlug: 'example', artwork: {}, size: { W: 1080, H: 1920 } });
+  byId('accentChoices').insertBefore = () => {};
+  byId('colourStyles').children = [];
+  byId('previewLayouts').children = [];
+  byId('previewLayouts').append = (btn) => byId('previewLayouts').children.push(btn);
+  for (const id of ['demoBg', 'demoPhotos', 'demoFg', 'demoStrip', 'artDemoSize']) byId(id);
+
+  const normalizeCtx = vm.createContext({ console, document: { body: fakeElement() } });
+  for (const id of [
+    'inputTag', 'inputTitle', 'inputSubtitle', 'inputFooter', 'inputDate', 'frameStyle',
+    'accentColor', 'accentHex', 'bgScrimToggle', 'logoUpload', 'bgUpload', 'fgUpload',
+  ]) normalizeCtx[id] = fakeElement();
+  vm.runInContext(artPacks, normalizeCtx);
+  vm.runInContext(branding, normalizeCtx);
+
+  const guides = [];
+  const demos = [];
+  const previews = [];
+  const renderer = Object.assign(fakeElement(), {
+    contentWindow: {
+      prepareArtwork: async () => ({ type: 'image/png' }),
+      renderArtworkGuide: async (_input, styleId) => { guides.push(styleId); return {}; },
+      renderArtworkDemo: async (_base, styleId) => {
+        demos.push(styleId);
+        return { styleId, bg: {}, photos: {}, fg: {}, strip: {} };
+      },
+      renderStripPreview: async (input, styleId) => {
+        const normalized = normalizeCtx.normalizeEvent(eventConfig(input.base, input.baseSlug, input.settings));
+        const style = normalized.styles.find((s) => s.id === styleId) || normalized.styles[1];
+        const overlayHasName = Boolean(style.art.fg && !style.art.preset);
+        previews.push({ styleId: style.id, bg: style.art.bg || null, fg: style.art.fg || null, overlayHasName });
+        return {
+          jpg: {},
+          styleId: style.id,
+          overlayHasName,
+          styles: normalized.styles.map((s) => ({ id: s.id, label: s.label })),
+        };
+      },
+    },
+  });
+  renderer.addEventListener = (_, loaded) => loaded();
+  let blobId = 0;
+  const uploads = [];
+  const context = vm.createContext({
+    document: {
+      title: 'Admin — Summer Night',
+      getElementById: byId,
+      documentElement: fakeElement(),
+      body: fakeElement(),
+      createElement: (tag) => (tag === 'iframe' ? renderer : fakeElement()),
+      querySelectorAll: () => [],
+    },
+    PublicBooth: { PRESETS: [], ACCENT_SWATCHES: [] },
+    FormData: class { *[Symbol.iterator]() { for (const [k, f] of Object.entries(fields)) yield [k, f.value]; } },
+    URL: { createObjectURL: () => `blob:${++blobId}`, revokeObjectURL() {} },
+    URLSearchParams,
+    setTimeout: () => {},
+    createImageBitmap: async () => ({ width: 1080, height: 1920 }),
+    location: { search: '', replace() {} },
+    console,
+    fetch: async (url, options) => {
+      if (url === '/admin/event') return { ok: true, json: async () => ({ slug: 'party' }) };
+      if (options?.method === 'PUT') {
+        uploads.push(url);
+        return { ok: true, json: async () => ({ name: `saved-${uploads.length}.png` }) };
+      }
+      return { ok: true, blob: async () => ({}) };
+    },
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  vm.runInContext(admin, context);
+  await settle();
+
+  const groupOf = (id) => groups.find((g) => g.dataset.size === id);
+  assert.deepEqual(['2up', '3up', '4up'].map((id) => groupOf(id).using.textContent), [
+    'Using plain paper', 'Using plain paper', 'Using plain paper',
+  ]);
+  assert.equal(groupOf('all').using.textContent, 'None');
+  assert.equal(previews.at(-1).styleId, '3up');
+  assert.deepEqual(demos, ['3up']);
+  assert.equal(byId('artDemoSize').textContent, '3 photos · 1080 × 1920 px');
+
+  // Upload a fallback background for all sizes.
+  const allBgInput = groupOf('all').rows[0].querySelector('input');
+  allBgInput.files = [{ name: 'all-bg.png' }];
+  await allBgInput.dispatch('change');
+  await settle();
+  assert.equal(fields.art.value, 'own');
+  assert.equal(groupOf('all').open, true);
+  groupOf('all').open = false;
+  await form.dispatch('input', { target: fields.name });
+  await settle();
+  assert.equal(groupOf('all').open, false);
+  assert.equal(groupOf('all').using.textContent, 'Active');
+  assert.deepEqual(['2up', '3up', '4up'].map((id) => groupOf(id).using.textContent), [
+    'Using all-sizes artwork', 'Using all-sizes artwork', 'Using all-sizes artwork',
+  ]);
+
+  // Upload background + overlay for 2up: preview, demo and overlayHasName switch to 2up.
+  for (const [idx, filename] of [[0, '2up-bg.png'], [1, '2up-fg.png']]) {
+    const input = groupOf('2up').rows[idx].querySelector('input');
+    input.files = [{ name: filename }];
+    await input.dispatch('change');
+    await settle();
+  }
+  assert.equal(groupOf('2up').using.textContent, 'Using own artwork');
+  assert.equal(groupOf('3up').using.textContent, 'Using all-sizes artwork');
+  assert.equal(previews.at(-1).styleId, '2up');
+  assert.equal(previews.at(-1).overlayHasName, true);
+  assert.equal(fields.showName.disabled, true);
+  assert.equal(fields.showName.checked, false);
+  assert.equal(byId('showNameNote').textContent, 'The overlay draws the title, so the booth doesn’t print the name.');
+  assert.equal(byId('artDemoSize').textContent, '2 photos · 1080 × 1920 px');
+  assert.deepEqual(demos, ['3up', '2up']);
+
+  // Selecting 4up (which uses all-sizes bg with no overlay) unlocks the name switch for 4up.
+  await groupOf('4up').click();
+  await settle();
+  assert.equal(previews.at(-1).styleId, '4up');
+  assert.equal(previews.at(-1).overlayHasName, false);
+  assert.equal(fields.showName.disabled, false);
+  assert.equal(fields.showName.checked, true);
+  assert.equal(byId('showNameNote').textContent, 'Default name help');
+  assert.equal(byId('artDemoSize').textContent, '4 photos · 1080 × 1920 px');
+  assert.deepEqual(demos, ['3up', '2up', '4up']);
+
+  // Each group downloads its own template.
+  for (const button of templates) await button.click();
+  assert.deepEqual(guides, ['2up', '3up', '4up', '']);
+
+  // Saving uploads each size's files to its own route.
+  await form.dispatch('submit');
+  assert.deepEqual(uploads, [
+    '/admin/artwork/party/2up/d1/bg',
+    '/admin/artwork/party/2up/d1/fg',
+    '/admin/artwork/party/bg',
+  ]);
 });
 
 // What a host's device already holds: these names must not change, or the move
