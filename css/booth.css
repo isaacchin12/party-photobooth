@@ -1,4 +1,11 @@
 @font-face {
+  font-family: 'Bricolage Grotesque';
+  src: url('../vendor/fonts/bricolage-grotesque.woff2') format('woff2');
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
   font-family: 'Space Grotesk';
   src: url('../vendor/fonts/space-grotesk.woff2') format('woff2');
   font-weight: 300 700;

@@ -31,15 +31,6 @@
     },
   ];
 
-  // Try mode prints large photos on plain paper: the design the landing picture
-  // shows. It is not a preset, so no saved or default host setup picks it up.
-  const PLAIN_BANDS = {
-    '2up': { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 780, PHOTO_GAP: 16, FOOTER_H: 296 },
-    '3up': { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 540, PHOTO_GAP: 16, FOOTER_H: 220 },
-    '4up': { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 760, PHOTO_GAP: 16, FOOTER_H: 336 },
-  };
-  const PLAIN_TYPE = { font: 'Bricolage Grotesque', weight: 700, ink: '#17161a' };
-
   const PRESETS = [
     {
       id: 'after-hours',
@@ -178,12 +169,16 @@
       paperColor: '#ffffff',
       stripTextTone: 'dark',
       scrim: false,
-      plain: PLAIN_TYPE,
+      plain: true,
     };
   }
 
+  function usesPlainStrip(cfg) {
+    return cfg.plain === true || cfg.artPackId === 'plain';
+  }
+
   function stripTextConfig(cfg) {
-    if (cfg.plain) return { placement: 'bottom', plain: cfg.plain };
+    if (usesPlainStrip(cfg)) return { placement: 'bottom', plain: true };
     if (cfg.textPlacement === 'classic') return undefined;
     return { hashtag: cfg.hashtag, placement: cfg.textPlacement, alignment: cfg.textAlignment };
   }
@@ -202,7 +197,7 @@
 
     return {
       presetId: typeof src.presetId === 'string' ? src.presetId : base.presetId,
-      artPackId: findArtPack(src.artPackId)?.id || base.artPackId,
+      artPackId: src.artPackId === 'plain' ? 'plain' : findArtPack(src.artPackId)?.id || base.artPackId,
       eventName: typeof src.eventName === 'string' ? src.eventName.slice(0, 40) : base.eventName,
       date: typeof src.date === 'string' ? src.date : base.date,
       showDate: typeof src.showDate === 'boolean' ? src.showDate : base.showDate,
@@ -261,9 +256,11 @@
   }
 
   function buildEventConfig(cfg, artUrls = {}) {
+    const plain = usesPlainStrip(cfg);
     const pack = findArtPack(cfg.artPackId);
-    const colors = resolveStripColors(cfg, Boolean(artUrls.bg), pack);
-    const art = {
+    const colors = plain ? { headerTextColor: PLAIN_TYPE.ink, footerTextColor: PLAIN_TYPE.ink }
+      : resolveStripColors(cfg, Boolean(artUrls.bg), pack);
+    const art = plain ? { paperColor: '#ffffff', scrim: false } : {
       preset: pack?.id,
       bg: pack?.bg || artUrls.bg || null,
       fg: pack?.fg || artUrls.fg || null,
@@ -273,16 +270,14 @@
       paperColor: cfg.paperColor,
       paperUnderlay: Boolean(artUrls.bg) && !pack?.bg,
     };
-    const offered = cfg.plain
-      ? PUBLIC_STYLES.map((s) => ({ ...s, layout: { ...s.layout, ...PLAIN_BANDS[s.id] } }))
-      : PUBLIC_STYLES;
     const chosen = cfg.allowGuestStyleSwitch
-      ? offered
-      : [offered.find((s) => s.id === cfg.defaultStyle) || offered[1]];
+      ? PUBLIC_STYLES
+      : [PUBLIC_STYLES.find((s) => s.id === cfg.defaultStyle) || PUBLIC_STYLES[1]];
 
     const styles = chosen.map((s) => {
       const L = {
         ...s.layout,
+        ...(plain ? plainStripLayout(s.layout.COUNT) : {}),
         headerTextColor: colors.headerTextColor,
         footerTextColor: colors.footerTextColor,
       };
@@ -311,12 +306,12 @@
       },
       strip: {
         resolution: cfg.stripResolution,
-        tag: cfg.tag,
+        tag: plain ? '' : cfg.tag,
         title: displayName,
-        subtitle: cfg.subtitle,
-        caption: cfg.caption,
+        subtitle: plain ? '' : cfg.subtitle,
+        caption: plain ? '' : cfg.caption,
         showDate: cfg.showDate,
-        frame: cfg.frame,
+        frame: plain ? 'none' : cfg.frame,
         text: stripTextConfig(cfg),
       },
       art,
@@ -702,7 +697,7 @@
     window.refreshAppTabs();
 
     // Logo state (applyEvent does not own logoDataUrl)
-    if (artUrls.logo) {
+    if (artUrls.logo && !usesPlainStrip(config)) {
       state.logoDataUrl = artUrls.logo;
       logoImg.src = artUrls.logo;
       logoImg.hidden = false;
@@ -720,6 +715,8 @@
   }
 
   function syncCustomiseControls() {
+    const plain = usesPlainStrip(config);
+    for (const field of document.querySelectorAll('[data-classic-strip]')) field.hidden = plain;
     artPackGrid.querySelectorAll('button').forEach((btn) => {
       btn.setAttribute('aria-pressed', String(btn.dataset.pack === config.artPackId));
     });
@@ -828,7 +825,7 @@
 
   // ============ Build static option UI (presets, artwork, swatches, layout cards) ============
   function buildCustomiseOptions() {
-    for (const pack of [{ id: '', name: 'No pack' }, ...ART_PACKS]) {
+    for (const pack of [{ id: '', name: 'No pack' }, { id: 'plain', name: 'Plain white' }, ...ART_PACKS]) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'preset-card art-pack-card';
@@ -838,6 +835,7 @@
       thumb.className = 'art-pack-thumb';
       thumb.setAttribute('aria-hidden', 'true');
       if (pack.bg) thumb.style.backgroundImage = `url(${pack.fg}), url(${pack.bg})`;
+      if (pack.id === 'plain') thumb.style.backgroundImage = 'url(landing-strip.jpg)';
       btn.append(thumb, pack.name);
       btn.addEventListener('click', () => {
         config.artPackId = pack.id;
@@ -1580,7 +1578,6 @@
     }
 
     try {
-      await Promise.race([plainFonts, wait(3000)]);
       const { jpg, thumb } = await composeStrip();
       if (!jpg || !thumb) throw new Error('Photo composition failed.');
 
@@ -1809,15 +1806,8 @@
   };
 
   // ============ Boot ============
-  let plainFonts;
   async function initPublicMode() {
     config = tryMode ? tryConfig() : loadSavedConfig();
-    // The canvas only draws a web font that has already loaded.
-    if (tryMode) {
-      plainFonts = Promise.all([`${config.plain.weight} 80px "${config.plain.font}"`, '500 40px Figtree']
-        .map((font) => document.fonts?.load(font)))
-        .then(() => { if (STYLE) syncPreview(); }, () => {});
-    }
     buildCustomiseOptions();
     bindCustomiseInputs();
     if (!tryMode && !hasHostPasscode()) requestHostAccess('setup');

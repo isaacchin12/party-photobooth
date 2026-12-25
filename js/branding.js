@@ -20,6 +20,7 @@ function normalizeEvent(cfg) {
   const list = cfg.styles?.length ? cfg.styles : [{ id: 'default', label: '', designs: cfg.designs }];
   cfg.styles = list.map((s) => {
     const L = { ...cfg.layout, ...s.layout };
+    if (cfg.strip?.text?.plain) Object.assign(L, plainStripLayout(L.COUNT));
     L.COLS = L.COLS || 1;
     L.COUNT = L.COUNT || 3;
     L.ROWS = Math.ceil(L.COUNT / L.COLS);

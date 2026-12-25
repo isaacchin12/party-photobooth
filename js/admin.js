@@ -485,7 +485,7 @@
           previewImage.alt = `Strip preview: ${name.value.trim() || 'Event name'}, ${layouts.find((l) => l.id === styleId).label || 'one layout'}`;
           previewImage.hidden = false;
           showLayouts(layouts);
-          await updateDemo(frame, styleId, layouts);
+          if (art.value !== 'plain') await updateDemo(frame, styleId, layouts);
           previewStatus.textContent = '';
         } catch (err) {
           if (stale) continue;
@@ -544,14 +544,16 @@
   }
 
   function preview() {
-    paperColor.disabled = art.value === 'folder';
+    const plain = art.value === 'plain';
+    paperColor.disabled = art.value === 'folder' || plain;
+    for (const id of ['ownArt', 'ownArtLink', 'colourStyleField']) document.getElementById(id).hidden = plain;
     showArtwork();
     syncActiveGroup();
     clearStatus();
     hint.hidden = false;
     hint.textContent = draft
       ? 'Creating an event starts a separate gallery. You can switch back later.'
-      : paperColor.disabled ? 'Choose a colour style to replace the strip artwork with solid paper.'
+      : art.value === 'folder' ? 'Choose a colour style to replace the strip artwork with solid paper.'
         : 'Reload the booth after saving to see your changes.';
     for (const button of swatches.querySelectorAll('button')) {
       button.setAttribute('aria-pressed', String(button.value === accent.value));

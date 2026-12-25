@@ -1,4 +1,24 @@
 // ============ Strip compositing ============
+const PLAIN_BANDS = {
+  2: { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 780, PHOTO_GAP: 16, FOOTER_H: 296 },
+  3: { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 540, PHOTO_GAP: 16, FOOTER_H: 220 },
+  4: { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 760, PHOTO_GAP: 16, FOOTER_H: 336 },
+};
+const PLAIN_TYPE = { font: 'Bricolage Grotesque', weight: 700, ink: '#17161a' };
+
+function plainStripLayout(count) {
+  const COUNT = Object.hasOwn(PLAIN_BANDS, count) ? count : 3;
+  return { W: 1080, H: 1920, COUNT, COLS: COUNT === 4 ? 2 : 1, ...PLAIN_BANDS[COUNT] };
+}
+
+let plainStripFonts;
+function loadPlainStripFonts() {
+  return plainStripFonts ??= Promise.all(
+    [`${PLAIN_TYPE.weight} 80px "${PLAIN_TYPE.font}"`, '500 40px Figtree']
+      .map((font) => document.fonts?.load(font))
+  ).then(() => { if (STYLE && eventStripTextSettings()?.plain) syncPreview(); }, () => {});
+}
+
 function normalizeStripResolution(value) {
   return value === 'high' || value === 'print' ? value : 'standard';
 }
@@ -64,6 +84,11 @@ async function composeStrip({ guestCopy = false } = {}) {
 }
 
 async function renderStrip(style, resolution) {
+  if (eventStripTextSettings()?.plain) {
+    let timeout;
+    await Promise.race([loadPlainStripFonts(), new Promise((resolve) => { timeout = setTimeout(resolve, 3000); })]);
+    clearTimeout(timeout);
+  }
   const { W, H } = style.layout;
   const { width, height, scale } = stripExportSize(style.layout, resolution);
   const isPrint = resolution === 'print';
@@ -246,8 +271,8 @@ function stripTextPlacement(settings) {
 function eventStripText() {
   const settings = eventStripTextSettings();
   if (!settings || (state.fgDataUrl && !sessionStyle()?.art?.preset)) return null;
-  const name = stripShowsName() ? inputTitle.value.trim().slice(0, 40) : '';
-  const { plain } = settings;
+  const plain = settings.plain ? PLAIN_TYPE : undefined;
+  const name = stripShowsName() ? inputTitle.value.trim().slice(0, plain ? 60 : 40) : '';
   const formatDate = plain ? longStripDate : formatStripDate;
   const date = EVENT.strip.showDate === false ? '' : formatDate(inputDate.value);
   const hashtag = typeof settings.hashtag === 'string' ? settings.hashtag.trim().slice(0, 32) : '';
@@ -277,10 +302,14 @@ function drawPlainStripText(ctx, { name, details, plain }, { x, y, w, h }) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = plain.ink;
-  ctx.font = `${plain.weight} ${size}px "${plain.font}", sans-serif`;
-  ctx.fillText(name, centre, details ? middle - size * 0.36 : middle, w * 0.86);
+  const maxWidth = w * 0.86;
+  const fontFamily = `"${plain.font}", sans-serif`;
+  ctx.font = `${plain.weight} ${size}px ${fontFamily}`;
+  const nameWidth = ctx.measureText(name).width;
+  if (nameWidth > maxWidth) ctx.font = `${plain.weight} ${size * maxWidth / nameWidth}px ${fontFamily}`;
+  ctx.fillText(name, centre, details ? middle - size * 0.36 : middle);
   ctx.font = `500 ${size * 0.48}px Figtree, sans-serif`;
-  ctx.fillText(details, centre, name ? middle + size * 0.66 : middle, w * 0.86);
+  ctx.fillText(details, centre, name ? middle + size * 0.66 : middle, maxWidth);
   ctx.restore();
 }
 
@@ -341,6 +370,7 @@ function drawEventStripText(ctx, text, area, outputWidth) {
 }
 
 function syncEventTextPreview(preview, layout, text, rects) {
+  if (text?.plain) void loadPlainStripFonts();
   let canvas = preview.querySelector('.strip-event-text');
   const area = text && stripTextArea(layout, text.placement, rects);
   const inHeader = text?.placement === 'top' && layout.HEADER_H > 0;
