@@ -31,6 +31,15 @@
     },
   ];
 
+  // Try mode prints large photos on plain paper: the design the landing picture
+  // shows. It is not a preset, so no saved or default host setup picks it up.
+  const PLAIN_BANDS = {
+    '2up': { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 780, PHOTO_GAP: 16, FOOTER_H: 296 },
+    '3up': { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 540, PHOTO_GAP: 16, FOOTER_H: 220 },
+    '4up': { SIDE_PAD: 48, HEADER_H: 48, PHOTO_H: 760, PHOTO_GAP: 16, FOOTER_H: 336 },
+  };
+  const PLAIN_TYPE = { font: 'Bricolage Grotesque', weight: 700, ink: '#17161a' };
+
   const PRESETS = [
     {
       id: 'after-hours',
@@ -158,7 +167,23 @@
     return clean || 'photobooth';
   }
 
+  function tryConfig() {
+    return {
+      ...defaultConfig(),
+      eventName: 'Party photobooth',
+      tag: '',
+      subtitle: '',
+      caption: '',
+      frame: 'none',
+      paperColor: '#ffffff',
+      stripTextTone: 'dark',
+      scrim: false,
+      plain: PLAIN_TYPE,
+    };
+  }
+
   function stripTextConfig(cfg) {
+    if (cfg.plain) return { placement: 'bottom', plain: cfg.plain };
     if (cfg.textPlacement === 'classic') return undefined;
     return { hashtag: cfg.hashtag, placement: cfg.textPlacement, alignment: cfg.textAlignment };
   }
@@ -248,9 +273,12 @@
       paperColor: cfg.paperColor,
       paperUnderlay: Boolean(artUrls.bg) && !pack?.bg,
     };
+    const offered = cfg.plain
+      ? PUBLIC_STYLES.map((s) => ({ ...s, layout: { ...s.layout, ...PLAIN_BANDS[s.id] } }))
+      : PUBLIC_STYLES;
     const chosen = cfg.allowGuestStyleSwitch
-      ? PUBLIC_STYLES
-      : [PUBLIC_STYLES.find((s) => s.id === cfg.defaultStyle) || PUBLIC_STYLES[1]];
+      ? offered
+      : [offered.find((s) => s.id === cfg.defaultStyle) || offered[1]];
 
     const styles = chosen.map((s) => {
       const L = {
@@ -486,6 +514,7 @@
     PUBLIC_STYLES,
     ACCENT_SWATCHES,
     defaultConfig,
+    tryConfig,
     normalizeConfig,
     buildEventConfig,
     resolveStripColors,
@@ -500,7 +529,11 @@
   if (typeof document === 'undefined' || !document.getElementById('customiseDialog')) return;
 
   // ============ Runtime DOM wiring ============
-  const store = createLocalStore();
+  // Set by booth.html for ?try: no host, nothing kept, no timed reset.
+  const tryMode = document.documentElement.dataset.try !== undefined;
+  const store = tryMode
+    ? { ...createLocalStore(null), saveSession: async () => {}, updateSessionGif: async () => {} }
+    : createLocalStore();
   let config = defaultConfig();
   const artUrls = { bg: null, fg: null, logo: null };
   let editingArt = false;
@@ -1228,6 +1261,7 @@
 
   function requestHostAccess(mode = 'unlock') {
     const change = mode === 'change';
+    if (tryMode) return;
     if (hostAuthDialog.open || (change && !hostHasAccess())) return;
     if (!change && (customiseDialog.open || state.isCapturing || state.isFinalizing
       || handoffSection.classList.contains('visible'))) return;
@@ -1369,7 +1403,7 @@
   }
 
   hostHoldTarget.addEventListener('pointerdown', (e) => {
-    if (e.button && e.button !== 0) return;
+    if (tryMode || (e.button && e.button !== 0)) return;
     if (state.isCapturing || state.isFinalizing || handoffSection.classList.contains('visible')) return;
     hostHoldTarget.classList.add('is-holding');
     holdTimer = setTimeout(() => {
@@ -1525,7 +1559,7 @@
 
     resultTitle.textContent = 'Printing your strip…';
     resultTitle.tabIndex = -1;
-    resultNote.textContent = 'Photos stay on this device.';
+    resultNote.textContent = tryMode ? '' : 'Photos stay on this device.';
     handoffStatus.textContent = 'Preparing your strip…';
     handoffSection.classList.add('visible');
     document.querySelector('.app').inert = true;
@@ -1546,6 +1580,7 @@
     }
 
     try {
+      await Promise.race([plainFonts, wait(3000)]);
       const { jpg, thumb } = await composeStrip();
       if (!jpg || !thumb) throw new Error('Photo composition failed.');
 
@@ -1587,7 +1622,7 @@
         : '';
       directDownloadRow.hidden = !shareSupported;
       resultTitle.textContent = 'Your strip is ready';
-      scheduleAutoReset(RESULT_RESET_S);
+      restartAutoReset();
 
       // Persist locally for the host's "Saved on this device" list (best effort).
       pendingSaves++;
@@ -1604,7 +1639,7 @@
       void gifPromise.then((gifBlob) => {
         void saved.then(() => gifBlob && store.updateSessionGif(session.id, gifBlob)).finally(() => {
           pendingSaves--;
-          refreshPrivacyLink();
+          refreshHeaderLinks();
         });
         if (state.sessionToken !== token || activeSession !== session) return;
         if (gifBlob) {
@@ -1665,17 +1700,22 @@
     }
   });
 
+  // The kiosk timer would throw away a visitor's unsaved photos.
+  function restartAutoReset() {
+    if (!tryMode) scheduleAutoReset(RESULT_RESET_S);
+  }
+
   // Save & Share button handlers
   async function shareFromResult(...args) {
     const token = state.sessionToken;
     clearAutoReset();
     const res = await shareOrDownloadFile(...args);
     if (state.sessionToken !== token) return null;
-    scheduleAutoReset(RESULT_RESET_S);
+    restartAutoReset();
     return res;
   }
 
-  handoffAutoReset.addEventListener('click', () => scheduleAutoReset(RESULT_RESET_S));
+  handoffAutoReset.addEventListener('click', restartAutoReset);
 
   downloadBtn.addEventListener('click', async () => {
     if (!activeSession?.stripBlob) return;
@@ -1725,19 +1765,19 @@
   directStripBtn.addEventListener('click', () => {
     if (!activeSession?.stripBlob) return;
     triggerDownload(activeSession.stripBlob, activeSession.stripName);
-    scheduleAutoReset(RESULT_RESET_S);
+    restartAutoReset();
     saveFeedback.textContent = 'Strip downloaded to this device.';
   });
 
   directGifBtn.addEventListener('click', () => {
     if (!activeSession?.gifBlob) return;
     triggerDownload(activeSession.gifBlob, activeSession.gifName);
-    scheduleAutoReset(RESULT_RESET_S);
+    restartAutoReset();
     saveFeedback.textContent = 'GIF downloaded to this device.';
   });
 
   startBtn.addEventListener('click', () => {
-    if (customiseDialog.open || hostAuthDialog.open || editingArt || !hasHostPasscode()) return;
+    if (customiseDialog.open || hostAuthDialog.open || editingArt || (!tryMode && !hasHostPasscode())) return;
     startSession();
   });
   resetBtn.addEventListener('click', () => {
@@ -1756,23 +1796,33 @@
     }
   });
 
-  // ============ Privacy link ============
-  const privacyLink = document.querySelector('.privacy-link');
+  // ============ Header links ============
+  const headerLinks = document.querySelectorAll('.privacy-link');
   const refreshCaptureControls = window.refreshStartBtn;
-  function refreshPrivacyLink() {
-    privacyLink.hidden = Boolean(state.photos.length || replayEncoding || replayQueue.length || pendingSaves || store.memoryOnlyCount());
+  function refreshHeaderLinks() {
+    const unsaved = Boolean(state.photos.length || replayEncoding || replayQueue.length || pendingSaves || store.memoryOnlyCount());
+    headerLinks.forEach((link) => { link.hidden = unsaved; });
   }
   window.refreshStartBtn = () => {
     refreshCaptureControls();
-    refreshPrivacyLink();
+    refreshHeaderLinks();
   };
 
   // ============ Boot ============
+  let plainFonts;
   async function initPublicMode() {
-    config = loadSavedConfig();
+    config = tryMode ? tryConfig() : loadSavedConfig();
+    // The canvas only draws a web font that has already loaded.
+    if (tryMode) {
+      plainFonts = Promise.all([`${config.plain.weight} 80px "${config.plain.font}"`, '500 40px Figtree']
+        .map((font) => document.fonts?.load(font)))
+        .then(() => { if (STYLE) syncPreview(); }, () => {});
+    }
     buildCustomiseOptions();
     bindCustomiseInputs();
-    if (!hasHostPasscode()) requestHostAccess('setup');
+    if (!tryMode && !hasHostPasscode()) requestHostAccess('setup');
+    // Back/forward can restore this page with the last visitor's photos in memory.
+    if (tryMode) window.addEventListener('pageshow', (e) => { if (e.persisted) location.reload(); });
 
     // Load persisted custom art from IndexedDB (if any) before first paint of strip.
     const savedAssets = await store.loadAssets();
