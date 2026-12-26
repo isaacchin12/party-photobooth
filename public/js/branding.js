@@ -197,7 +197,6 @@ function applyStyle(style, designId) {
   root.style.setProperty('--strip-bg-inset', `${-((art.bgZoom ?? 1) - 1) / 2 * 100}%`);
   root.style.setProperty('--strip-footer-text', L.footerTextColor || (art.bg || art.fg ? '#ffffff' : 'var(--accent)'));
   root.style.setProperty('--strip-paper', art.paperColor || '#ffffff');
-  root.style.setProperty('--strip-header-text', L.headerTextColor || '');
   // The live camera is cropped to the photo's shape, so what a guest sees
   // framed is exactly what lands in the strip (drawCoveredImage center-crops
   // the same way the camera box's object-fit: cover does).
@@ -409,7 +408,10 @@ function syncPreview() {
   const eventText = eventStripText();
   stripTitle.hidden = !!eventText || !stripShowsName();
   stripDate.style.visibility = eventText ? 'hidden' : '';
-  if (STYLE) syncEventTextPreview(stripPreview, STYLE.layout, eventText);
+  if (STYLE) {
+    syncEventTextPreview(stripPreview, STYLE.layout, eventText);
+    void syncStripHeaderInk(stripPreview, STYLE, eventText);
+  }
   window.onBoothPreviewSync?.();
 }
 

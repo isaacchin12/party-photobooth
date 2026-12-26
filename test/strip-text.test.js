@@ -2,10 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import vm from 'node:vm';
+import { eventConfig } from '../public/js/event-config.js';
 
 const scripts = await Promise.all(['photo-filters', 'strip', 'replay'].map((name) =>
   fs.readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'),
 ));
+
+const publicContext = vm.createContext({ document: { getElementById: () => null } });
+for (const name of ['art-packs', 'photo-filters', 'strip', 'public-mode']) {
+  vm.runInContext(await fs.readFile(new URL(`../public/js/${name}.js`, import.meta.url), 'utf8'), publicContext);
+}
+const { PublicBooth } = publicContext;
 
 const layout = {
   W: 1000, H: 1800, HEADER_H: 250, FOOTER_H: 250,
@@ -16,20 +23,30 @@ const rects = [
   { x: 43, y: 917, w: 440, h: 633 }, { x: 517, y: 917, w: 440, h: 633 },
 ];
 
-function harness(text, fgDataUrl = 'foreground', preset) {
+function harness(text, fgDataUrl = 'foreground', preset, pixels = []) {
   const draws = [];
+  const samples = [];
   const canvas = { toBlob: (callback) => callback(new Blob()) };
   const ctx = {
-    save() {}, restore() {}, translate() {}, scale() {},
-    measureText: (value) => ({ width: value.length * 18 }),
+    save() {}, restore() {}, translate() {}, scale() {}, beginPath() {}, rect() {}, clip() {},
+    createLinearGradient: () => ({ addColorStop() {} }),
+    measureText: (value) => ({ width: value.length * 18, actualBoundingBoxAscent: 28, actualBoundingBoxDescent: 8 }),
     fillRect(...rect) { draws.push({ rect, fill: this.fillStyle }); },
-    fillText(value, x, y, maxWidth) { draws.push({ value, x, y, maxWidth, alignment: this.textAlign }); },
+    fillText(value, x, y, maxWidth) { draws.push({ value, x, y, maxWidth, alignment: this.textAlign, fill: this.fillStyle }); },
     drawImage(image, ...args) { draws.push({ image, args }); },
-    getImageData: (x, y, width, height) => ({ width, height }),
+    getTransform: () => ({ a: 1, d: 1, e: 0, f: 0 }),
+    getImageData(x, y, width, height) {
+      samples.push({ x, y, width, height });
+      return { width, height, data: pixels };
+    },
   };
+  const rootStyle = {};
   let frame;
   const context = vm.createContext({
-    document: { createElement: () => ({ ...canvas, getContext: () => ctx }) },
+    document: {
+      createElement: () => ({ ...canvas, getContext: () => ctx }),
+      documentElement: { style: { setProperty: (name, value) => { rootStyle[name] = value; } } },
+    },
     EVENT: { strip: { text } },
     inputTitle: { value: 'Maya’s 30th' },
     inputDate: { value: '2026-12-20' },
@@ -40,6 +57,7 @@ function harness(text, fgDataUrl = 'foreground', preset) {
     stripDate: { textContent: '20 · 12 · 2026' },
     accentColor: { value: '#111111' },
     frameStyle: { value: 'none' },
+    bgScrimToggle: { checked: false },
     photoRects: () => rects,
     sessionStyle: () => ({ layout, art: { preset } }),
     state: { fgDataUrl, photos: ['one', 'two', 'three', 'four'], capturedFrames: [], sessionPhotoFilter: 'none' },
@@ -56,8 +74,76 @@ function harness(text, fgDataUrl = 'foreground', preset) {
   });
   for (const script of scripts) vm.runInContext(script, context);
   context.loadImage = async (id) => ({ id, width: 440, height: 633 });
-  return { context, draws, canvas, captureFrame() { context.startFrameRecording(); frame(); } };
+  return { context, draws, samples, canvas, rootStyle, captureFrame() { context.startFrameRecording(); frame(); } };
 }
+
+test('uploaded art only changes the named header when its backdrop is dark', async () => {
+  const dark = [20, 24, 32, 255];
+  const light = [252, 244, 235, 255];
+  for (const [pixels, autoNameColor, showName, expected] of [
+    [dark, true, true, '#ffffff'],
+    [light, true, true, '#111111'],
+    [Array.from({ length: 25 }, (_, i) => (i < 3 ? light : dark)).flat(), true, true, '#ffffff'],
+    [dark, false, true, '#111111'],
+    [dark, true, false, '#111111'],
+  ]) {
+    const { context, draws, samples } = harness(undefined, null, undefined, pixels);
+    context.state.bgDataUrl = 'background';
+    context.EVENT.strip.showName = showName;
+    context.inputSubtitle.value = 'Welcome';
+    await context.drawStrip({ layout, art: { autoNameColor, paperUnderlay: true } }, 1);
+    assert.equal(draws.find(({ value }) => value === 'Welcome').fill, expected);
+    assert.equal(draws.find(({ value }) => value === 'MAYA’S 30TH')?.fill, showName ? expected : undefined);
+    assert.equal(samples.length, autoNameColor && showName ? 1 : 0);
+    if (samples.length) assert.ok(samples[0].y > 90 && samples[0].width < layout.W / 2);
+  }
+});
+
+async function nameInk(style, accent, pixels) {
+  const { context, draws } = harness(undefined, null, undefined, pixels);
+  context.state.bgDataUrl = 'background';
+  context.accentColor.value = accent;
+  await context.drawStrip(style, 1);
+  return draws.find(({ value }) => value === 'MAYA’S 30TH').fill;
+}
+
+const darkBackdrop = [20, 24, 32, 255];
+
+test('an event saved earlier with uploaded art gets a readable name, keeping a legible accent', async () => {
+  const base = { slug: 'base', name: 'Original', art: {}, layout };
+  for (const [accent, paperColor, expected] of [['#111111', '#ffffff', '#ffffff'], ['#e0b341', '#141318', '#e0b341']]) {
+    const saved = { slug: 'base', name: 'Original', art: 'own', accent, paperColor, artwork: { bg: 'bg.png' } };
+    const config = eventConfig(base, 'base', saved);
+    assert.equal(await nameInk({ layout: config.layout, art: config.art }, accent, darkBackdrop), expected);
+  }
+});
+
+test('a mid-grey backdrop turns an unreadable orange white', async () => {
+  const style = { layout, art: { autoNameColor: true, paperUnderlay: true } };
+  assert.equal(await nameInk(style, '#ff6b2c', [156, 156, 156, 255]), '#ffffff');
+});
+
+test('the live preview shows the adjusted ink and restores the configured ink', async () => {
+  const { context, rootStyle } = harness(undefined, null, undefined, darkBackdrop);
+  context.state.bgDataUrl = 'background';
+  const preview = { querySelector: () => true };
+  const style = { layout: { ...layout, headerTextColor: '#222222' }, art: { autoNameColor: true } };
+  await context.syncStripHeaderInk(preview, style, null);
+  assert.equal(rootStyle['--strip-header-text'], '#ffffff');
+  const refresh = context.syncStripHeaderInk(preview, style, null);
+  assert.equal(rootStyle['--strip-header-text'], '#ffffff');
+  await refresh;
+  await context.syncStripHeaderInk(preview, { ...style, art: {} }, null);
+  assert.equal(rootStyle['--strip-header-text'], '#222222');
+});
+
+test('the on-device booth adjusts the name only when the text tone is automatic', async () => {
+  for (const [stripTextTone, expected] of [['auto', '#ffffff'], ['dark', '#141318']]) {
+    const host = PublicBooth.normalizeConfig({ accent: '#111111', stripTextTone, artPackId: '' });
+    const [style] = PublicBooth.buildEventConfig(host, { bg: 'background' }).styles;
+    assert.equal(await nameInk(style, host.accent, darkBackdrop), expected);
+  }
+});
 
 test('strip export paints optional event text at the chosen position', async () => {
   const { context, draws } = harness({ hashtag: '#Mayas30th', placement: 'photo', alignment: 'right' }, null);
