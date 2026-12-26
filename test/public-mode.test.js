@@ -466,6 +466,7 @@ test('party booth Gallery and Wall polling offer sign-in without navigating', as
     const byId = (id) => elements.get(id) || elements.set(id, fakeElement()).get(id);
     const queuedJob = { key: 'queued-photo' };
     const jobs = new Map([[queuedJob.key, queuedJob]]);
+    byId('startBtn').disabled = false;
     const context = vm.createContext({
       document: { getElementById: byId },
       fetch: async (path) => {
@@ -485,6 +486,8 @@ test('party booth Gallery and Wall polling offer sign-in without navigating', as
     assert.equal(byId('deliveryQueueBtn').hidden, false);
     assert.equal(byId('deliveryQueueBtn').textContent, 'Booth signed out');
     assert.equal(byId('boothSignInLink').hidden, false);
+    assert.equal(byId('captureRejoin').hidden, false);
+    assert.equal(byId('startBtn').disabled, false);
     assert.deepEqual([...jobs.values()], [queuedJob]);
   }
 });
@@ -517,11 +520,12 @@ test('the signed-out notice clears once the booth session works again', async ()
   resumes.forEach((fn) => fn());
   await new Promise(setImmediate);
   assert.equal(byKey('boothSignInLink').hidden, true);
+  assert.equal(byKey('captureRejoin').hidden, true);
   assert.equal(byKey('deliveryQueueBtn').hidden, true);
 });
 
 test('the join page calls a link dead only when the server rejects it', async () => {
-  const page = await fs.readFile(new URL('../public/join.html', import.meta.url), 'utf8');
+  const page = await fs.readFile(new URL('../server-pages/join.html', import.meta.url), 'utf8');
   const [, script] = page.match(/<script>([\s\S]*?)<\/script>/);
   for (const [hash, status, expected] of [
     ['', undefined, /scan the QR code again/],
@@ -701,6 +705,35 @@ test('try mode starts the camera and prints while its strip font is still downlo
   booth.context.setTimeout = (fn) => fn();
   await booth.finish(false);
   assert.equal(booth.el('downloadBtn').disabled, false);
+});
+
+test('removing a saved session needs a second tap before the prompt expires', async () => {
+  const booth = await finishedSession(undefined, false);
+  await booth.el('doneBtn').click();
+  const buttons = [];
+  const create = booth.context.document.createElement;
+  booth.context.document.createElement = (tag) => {
+    const el = create(tag);
+    if (tag === 'button') buttons.push(el);
+    return el;
+  };
+  await booth.el('customiseBtn').click();
+  booth.el('hostPasscode').value = 'fixture-pin';
+  await booth.el('hostAuthForm').dispatch('submit');
+  await new Promise(setImmediate);
+  const remove = buttons.find(button => button.textContent === 'Remove');
+  assert.ok(remove);
+  let expire;
+  booth.context.setTimeout = (fn) => { expire = fn; return 1; };
+  await remove.click();
+  assert.equal(booth.el('savedCountBadge').textContent, '1');
+  assert.match(remove.textContent, /again.*strip/i);
+  expire();
+  assert.equal(remove.textContent, 'Remove');
+  await remove.click();
+  assert.equal(booth.el('savedCountBadge').textContent, '1');
+  await remove.click();
+  assert.equal(booth.el('savedCountBadge').textContent, '0');
 });
 
 test('the host strip resolution control updates and restores the saved selection', async () => {
@@ -886,6 +919,7 @@ test('host passcode protects saved sessions across close and reload', async () =
   assert.equal(booth.starts(), 0);
   assert.equal(booth.el('hostAuthDialog').open, true);
   assert.equal(booth.el('hostAuthCancel').hidden, true);
+  assert.equal(booth.el('hostAuthTry').hidden, false);
   assert.match(booth.el('hostAuthTitle').textContent, /Set a host passcode/);
   assert.equal(booth.el('hostPasscodeHint').hidden, false);
   assert.equal(input.getAttribute('aria-describedby'), 'hostPasscodeHint');
@@ -907,6 +941,7 @@ test('host passcode protects saved sessions across close and reload', async () =
   await booth.el('doneBtn').click();
   await clear(); await clear();
   await booth.el('customiseBtn').click();
+  assert.equal(booth.el('hostAuthTry').hidden, true);
   assert.equal(booth.el('hostPasscodeHint').hidden, true);
   assert.equal(input.getAttribute('aria-describedby'), null);
   input.value = 'incorrect';
@@ -986,15 +1021,36 @@ test('header links are hidden while leaving would lose photos, a replay or an un
   }
 });
 
-test('try mode keeps the header links hidden over a finished strip until Done', async () => {
+test('Try offers on-device hosting only before capture and after Done', async () => {
   const booth = await openBooth(undefined, new Map(), undefined, '?try');
+  const entry = booth.el('tryHostEntry');
   const hidden = () => ['backLink', 'privacyLink'].map((id) => booth.el(id).hidden);
+  assert.equal(entry.hidden, false);
+  vm.runInContext('state.isCapturing = true; setSessionFocus(true)', booth.context);
+  assert.equal(entry.hidden, true);
+  vm.runInContext('state.isCapturing = false', booth.context);
   vm.runInContext("state.photos = ['a', 'b', 'c']", booth.context);
   await booth.finish(false);
   await new Promise(setImmediate);
   assert.deepEqual(hidden(), [true, true]);
+  assert.equal(entry.hidden, true);
   await booth.el('doneBtn').click();
   assert.deepEqual(hidden(), [false, false]);
+  assert.equal(entry.hidden, false);
+});
+
+test('opening the on-device host from Try starts with no trial photos in saved sessions', async () => {
+  const local = new Map();
+  const idb = fakeIndexedDB();
+  const trial = await openBooth(undefined, local, idb, '?try');
+  await trial.finish(true);
+  await trial.el('doneBtn').click();
+  const host = await openBooth(undefined, local, idb);
+  host.el('hostPasscode').value = host.el('hostPasscodeConfirm').value = 'fixture-pin';
+  await host.el('hostAuthForm').dispatch('submit');
+  await new Promise(setImmediate);
+  assert.equal(host.el('savedCountBadge').textContent, '0');
+  assert.match(host.el('savedSessionsSummary').textContent, /Recent sessions stay in this browser/);
 });
 
 function thumbNode() {
@@ -1241,6 +1297,7 @@ async function adminFixture() {
   form.dataset.current = 'party';
   for (const id of ['eventAccess', 'eventName', 'eventRecords']) byId(id).hidden = false;
   byId('setupStatus').scrollIntoView = () => {};
+  byId('setupReauth').scrollIntoView = () => {};
   byId('setupData').textContent = JSON.stringify({ base: {}, baseSlug: 'example', artwork: { bg: 'art-bg-1.png' }, size: { W: 9, H: 16 } });
   byId('accentChoices').insertBefore = () => {};
   byId('colourStyles').children = [];
@@ -1270,7 +1327,7 @@ async function adminFixture() {
       documentElement: fakeElement(),
       body: fakeElement(),
       createElement: (tag) => (tag === 'iframe' ? renderer : fakeElement()),
-      querySelectorAll: () => [submitButton, input, byId('newEvent')],
+      querySelectorAll: () => [submitButton, input, byId('newEvent'), byId('setupCheckSignIn'), byId('setupRetry')],
     },
     PublicBooth: { PRESETS: [], ACCENT_SWATCHES: [] },
     FormData: class { *[Symbol.iterator]() { for (const [key, field] of Object.entries(fields)) yield [key, field.value]; } },
@@ -1313,7 +1370,8 @@ test('a colour style changes the strip settings and leaves the page and booth th
 });
 
 test('a new event starts dark with the name printed, and Cancel restores the form', async () => {
-  const { admin, context, byId, fields, settle } = await adminFixture();
+  const { admin, context, byId, form, fields, settle } = await adminFixture();
+  form.dataset.organiser = '';
   context.PublicBooth.PRESETS.push(LIGHT_PRESET);
   fields.theme.value = 'light';
   vm.runInContext(admin, context);
@@ -1323,10 +1381,183 @@ test('a new event starts dark with the name printed, and Cancel restores the for
   await settle();
   assert.equal(fields.theme.value, 'dark');
   assert.equal(fields.showName.checked, true);
+  for (const id of ['eventName', 'eventRecords', 'eventAccess']) assert.equal(byId(id).hidden, true, id);
   await byId('newEvent').click();
   await settle();
   assert.equal(fields.theme.value, 'light');
   assert.equal(fields.showName.checked, false);
+  for (const id of ['eventName', 'eventRecords', 'eventAccess']) assert.equal(byId(id).hidden, false, id);
+});
+
+test('a signed-out save keeps the draft and offers retry only for the original account and event', async () => {
+  const { admin, context, byId, form, fields, input } = await adminFixture();
+  form.dataset.account = 'original';
+  form.reportValidity = () => true;
+  byId('setupReauth').scrollIntoView = () => {};
+  const navigations = [];
+  context.location.assign = (url) => navigations.push(url);
+  let session, attempts = 0;
+  const original = context.fetch;
+  context.fetch = async (url, options) => {
+    if (url !== '/admin/event') return original(url, options);
+    if (!options) return session
+      ? new Response(JSON.stringify(session)) : new Response(null, { status: 401 });
+    attempts++;
+    if (attempts === 1) return new Response(null, { status: 401 });
+    assert.equal(JSON.parse(options.body).account, 'original');
+    assert.equal(JSON.parse(options.body).name, 'Unpublished party');
+    assert.equal(JSON.parse(options.body).current, 'party');
+    return new Response(JSON.stringify({ slug: 'party' }));
+  };
+  vm.runInContext(admin, context);
+  fields.name.value = 'Unpublished party';
+  input.files = [{ name: 'draft.png' }];
+  await input.dispatch('change');
+  await form.dispatch('submit');
+  assert.deepEqual(navigations, []);
+  assert.equal(fields.name.value, 'Unpublished party');
+  assert.match(byId('setupStatus').textContent, /changes haven’t been saved/i);
+  assert.equal(byId('setupReauth').hidden, false);
+  assert.ok(!byId('setupCheckSignIn').disabled);
+  const retry = byId('setupRetry');
+  for (session of [undefined, { account: 'other', current: 'party' }, { account: 'original', current: 'elsewhere' }]) {
+    await byId('setupCheckSignIn').click();
+    assert.equal(retry.hidden, true);
+  }
+  await form.dispatch('submit');
+  assert.equal(attempts, 1);
+  session = { account: 'original', current: 'party' };
+  await byId('setupCheckSignIn').click();
+  assert.equal(retry.hidden, false);
+  assert.ok(!retry.disabled);
+  await retry.click();
+  assert.equal(attempts, 2);
+  assert.match(byId('setupStatus').textContent, /Saving/);
+});
+
+test('a save refused for another account or event keeps the draft and can be retried', async () => {
+  for (const [action, stale, expected] of [
+    ['edit', 'account', /changes haven’t been saved/i],
+    ['edit', 'event', /different event is now open.*weren’t saved to it/i],
+    ['create', 'event', /different event is now open.*may already have been created.*saved events/i],
+  ]) {
+    const { admin, context, byId, form, fields } = await adminFixture();
+    context.PublicBooth.PRESETS.push(LIGHT_PRESET);
+    form.dataset.account = 'original';
+    form.reportValidity = () => true;
+    byId('setupReauth').scrollIntoView = () => {};
+    let session, attempts = 0;
+    const original = context.fetch;
+    context.fetch = async (url, options) => {
+      if (url !== '/admin/event') return original(url, options);
+      if (!options) return new Response(JSON.stringify(session));
+      attempts++;
+      return new Response(JSON.stringify({ stale, error: 'Refused.' }), { status: 409 });
+    };
+    vm.runInContext(admin, context);
+    if (action === 'create') await byId('newEvent').click();
+    fields.name.value = 'Unpublished party';
+    await form.dispatch('submit');
+    const status = byId('setupStatus');
+    const retry = byId('setupRetry');
+    assert.match(status.textContent, expected);
+    assert.equal(byId('setupReauth').hidden, false);
+    assert.equal(retry.hidden, true);
+    assert.equal(fields.name.value, 'Unpublished party');
+    session = { account: 'original', current: 'elsewhere' };
+    await byId('setupCheckSignIn').click();
+    assert.equal(retry.hidden, true);
+    assert.match(status.textContent, action === 'create' ? /may already have been created/i : /different event is now open/i);
+    session = { account: 'original', current: 'party' };
+    await byId('setupCheckSignIn').click();
+    assert.equal(retry.hidden, false);
+    if (action === 'create') assert.match(status.textContent, /check saved events.*created twice/i);
+    assert.equal(attempts, 1);
+  }
+});
+
+test('a signed-out resubmit after an unconfirmed create does not say it failed', async () => {
+  const { admin, context, byId, form, fields } = await adminFixture();
+  context.PublicBooth.PRESETS.push(LIGHT_PRESET);
+  let attempts = 0;
+  const original = context.fetch;
+  context.fetch = async (url, options) => {
+    if (url !== '/admin/event') return original(url, options);
+    if (++attempts === 1) throw new Error('Connection lost.');
+    return new Response(null, { status: 401 });
+  };
+  vm.runInContext(admin, context);
+  await byId('newEvent').click();
+  fields.name.value = 'Garden';
+  await form.dispatch('submit');
+  await form.dispatch('submit');
+  const status = byId('setupStatus').textContent;
+  assert.match(status, /may already have been created/i);
+  assert.doesNotMatch(status, /haven’t been saved/i);
+});
+
+test('a booth sign-in address without a host is completed from the page’s origin', async () => {
+  for (const [shown, expected] of [
+    ['/booth/login', 'http://booth.local:8000/booth/login'],
+    ['https://booth.example/booth/login', 'https://booth.example/booth/login'],
+  ]) {
+    const { admin, context, byId } = await adminFixture();
+    Object.assign(byId('boothLogin'), { textContent: shown, href: 'http://booth.local:8000/booth/login' });
+    vm.runInContext(admin, context);
+    assert.equal(byId('boothLogin').textContent, expected);
+  }
+});
+
+test('signing out from setup needs a second tap only while changes are unsaved', async () => {
+  const { admin, context, byId, fields, input } = await adminFixture();
+  context.PublicBooth.PRESETS.push(LIGHT_PRESET);
+  let expire;
+  context.setTimeout = (fn) => { expire = fn; return 1; };
+  context.clearTimeout = () => {};
+  byId('signOutButton').textContent = 'Sign out of event setup';
+  byId('signOutNote').textContent = 'The booth stays signed in.';
+  vm.runInContext(admin, context);
+  const signsOut = async () => {
+    let stopped = false;
+    await byId('signOut').dispatch('submit', { preventDefault() { stopped = true; } });
+    return !stopped;
+  };
+  assert.equal(await signsOut(), true);
+
+  fields.name.value = 'Unsaved party';
+  assert.equal(await signsOut(), false);
+  assert.match(byId('signOutNote').textContent, /aren’t saved/i);
+  assert.match(byId('signOutButton').textContent, /tap again/i);
+  assert.equal(fields.name.value, 'Unsaved party');
+  expire();
+  assert.equal(byId('signOutButton').textContent, 'Sign out of event setup');
+  assert.equal(byId('signOutNote').textContent, 'The booth stays signed in.');
+  assert.equal(await signsOut(), false);
+  assert.equal(await signsOut(), true);
+  expire();
+
+  fields.name.value = '';
+  await byId('newEvent').click();
+  assert.equal(await signsOut(), true);
+  fields.name.value = 'Garden';
+  assert.equal(await signsOut(), false);
+  expire();
+  await byId('newEvent').click();
+  assert.equal(await signsOut(), true);
+
+  input.files = [{ name: 'draft.png' }];
+  await input.dispatch('change');
+  assert.equal(await signsOut(), false);
+});
+
+test('the saved message clears on the first edit', async () => {
+  const { admin, context, byId, edit } = await adminFixture();
+  context.location.search = '?saved=edit';
+  context.history = { replaceState() {} };
+  vm.runInContext(admin, context);
+  assert.match(byId('savedStatus').textContent, /changes saved/i);
+  await edit();
+  assert.equal(byId('savedStatus').textContent, '');
 });
 
 test('an overlay locks the name switch off without changing the saved choice', async () => {
@@ -1482,9 +1713,9 @@ for (const [label, status, stale, restore] of [
   ['busy', 409, false, true],
   ['oversized', 413, false, true],
   ['unsupported', 415, false, true],
-  ['stale', 409, true, false],
+  ['stale', 409, 'event', false],
 ]) {
-  test(`event setup after ${label}: previous controls stay ${restore ? 'visible' : 'hidden'}`, async () => {
+  test(`event setup after ${label}: previous controls stay hidden during creation`, async () => {
     const { admin, context, byId, form, submitButton } = await adminFixture();
     const fetch = context.fetch;
     form.dataset.organiser = '';
@@ -1502,10 +1733,9 @@ for (const [label, status, stale, restore] of [
     await form.dispatch('submit');
     assert.equal(posted.action, 'create');
     assert.equal(posted.current, 'party');
-    assert.equal(byId('eventRecords').hidden, !restore);
-    assert.equal(byId('eventAccess').hidden, !restore);
-    assert.equal(byId('eventName').hidden, !restore);
-    assert.equal(context.document.title, restore ? 'Admin — Party' : 'Admin');
+    assert.equal(byId('eventRecords').hidden, true);
+    assert.equal(byId('eventAccess').hidden, true);
+    assert.equal(byId('eventName').hidden, true);
     assert.equal(submitButton.disabled, !restore);
     if (restore) {
       await byId('newEvent').click();
@@ -1514,6 +1744,26 @@ for (const [label, status, stale, restore] of [
     }
   });
 }
+
+test('Cancel after an unconfirmed create asks the server which event to show', async () => {
+  const { admin, context, byId, form, fields } = await adminFixture();
+  form.dataset.organiser = '';
+  context.PublicBooth.PRESETS.push(LIGHT_PRESET);
+  const navigations = [];
+  context.location.replace = (url) => navigations.push(url);
+  const original = context.fetch;
+  context.fetch = async (url, options) => {
+    if (url !== '/admin/event') return original(url, options);
+    throw new Error('Connection lost.');
+  };
+  vm.runInContext(admin, context);
+  await byId('newEvent').click();
+  fields.name.value = 'Garden';
+  await form.dispatch('submit');
+  await byId('newEvent').click();
+  assert.deepEqual(navigations, ['/admin']);
+  for (const id of ['eventName', 'eventRecords', 'eventAccess']) assert.equal(byId(id).hidden, true, id);
+});
 
 for (const failure of ['lost response', 'server failure']) {
   test(`event setup retries after a ${failure} with the same draft and artwork`, async () => {
@@ -1584,7 +1834,7 @@ for (const failure of ['lost response', 'server failure']) {
 
 for (const [label, code, error, stale] of [
   ['busy', 409, 'Another change is saving. Try again in a moment.', false],
-  ['stale', 409, 'Your events changed. Reload this page.', true],
+  ['stale', 409, 'Your events changed. Reload this page.', 'event'],
   ['server failure', 500, 'Server error.', false],
   ['lost response', null, '', false],
 ]) {
@@ -1619,10 +1869,10 @@ for (const [label, code, error, stale] of [
       assert.equal(submitButton.disabled, false);
     } else {
       assert.equal(byId('eventAccess').hidden, true);
-      assert.match(scrolled.at(-1), /reload/i);
-      assert.equal(submitButton.disabled, stale);
+      assert.match(stale ? setupStatus.textContent : scrolled.at(-1), stale ? /different event/i : /reload/i);
+      assert.equal(submitButton.disabled, Boolean(stale));
       await form.dispatch('input', { target: form.elements.name });
-      assert.match(setupStatus.textContent, /reload/i);
+      assert.match(setupStatus.textContent, stale ? /different event/i : /reload/i);
     }
   });
 }

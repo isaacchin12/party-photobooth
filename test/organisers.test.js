@@ -181,7 +181,7 @@ test('Google sign-in runs the authorization code flow and starts an organiser se
   assert.match(page, /Signed in as alice@example\.com/);
   assert.match(page, /Photos: <strong>0 of 300<\/strong> used/);
   assert.match(page, /Storage: <strong>0 B of 1 GB<\/strong> used/);
-  assert.match(page, /Photos are deleted automatically 30 days after they’re taken/);
+  assert.match(page, /Photos are deleted automatically 30 days after the last upload/);
   assert.match(page, /data-current=""/);
   assert.equal((await fetch(`${origin}/admin/manifest.json`, { headers })).status, 404);
 
@@ -284,9 +284,16 @@ test('organisers see and change only their own events, photos and booths', async
   const archive = await (await fetch(`${origin}/admin/archive.tar`, { headers: bob })).text();
   assert.ok(archive.includes('bob strip') && !archive.includes('alice strip'));
   assert.doesNotMatch(await adminPage(bob), /Alice Party|alice strip|alice@example/);
+  const setupContext = (headers) => fetch(`${origin}/admin/event`, { headers });
+  assert.equal((await setupContext()).status, 401);
+  const aliceContext = await (await setupContext(alice)).json();
+  const bobContext = await (await setupContext(bob)).json();
+  assert.equal(aliceContext.current, a.slug);
+  assert.notEqual(aliceContext.account, bobContext.account);
+  assert.equal((await setup(bob, { ...settings, action: 'edit', current: b.slug, account: aliceContext.account, name: 'Taken' })).status, 409);
   assert.equal((await setup(bob, { action: 'switch', current: b.slug, target: a.slug })).status, 400);
   assert.equal((await setup(bob, { ...settings, action: 'edit', current: a.slug, name: 'Taken' })).status, 409);
-  assert.equal((await setup(bob, { ...settings, action: 'edit', current: b.slug, name: 'Bob Renamed' })).status, 200);
+  assert.equal((await setup(bob, { ...settings, action: 'edit', current: b.slug, account: bobContext.account, name: 'Bob Renamed' })).status, 200);
   assert.equal(await config(aliceBooth), 'Alice Party');
   assert.equal(await config(bobBooth), 'Bob Renamed');
 
@@ -296,11 +303,16 @@ test('organisers see and change only their own events, photos and booths', async
   assert.doesNotMatch(guest, /Back to booth/);
   const house = await (await createSession(await booth('fixture-booth-token'), 'example')).json();
   assert.doesNotMatch(await (await fetch(`${origin}/s/${house.id}`)).text(), /Back to booth/);
-  assert.match(guest, /These photos are deleted from the booth server on \d{1,2} \w+ \d{4}, 30 days after they were taken\./);
+  assert.match(guest, /These photos are deleted from the booth server on \d{1,2} \w+ \d{4}\./);
   assert.equal(await (await fetch(`${origin}/s/${bobSession.id}/strip.jpg`)).text(), 'bob strip');
-  const expired = await (await fetch(`${origin}/s/missing1`)).text();
-  assert.match(expired, /Photos unavailable\./);
-  assert.doesNotMatch(expired, /Example Event|Back to booth/);
+  for (const route of ['/s/', '/s/abc', '/s/missing1']) {
+    const response = await fetch(origin + route);
+    assert.equal(response.status, 404);
+    const expired = await response.text();
+    assert.match(expired, /Photos unavailable\./);
+    assert.match(expired, /Scan the photo QR again or ask the host to open your strip in Gallery/);
+    assert.doesNotMatch(expired, /Example Event|Back to booth/);
+  }
 
   // Events, booth codes and booth sign-ins survive a restart.
   await stop();
@@ -330,7 +342,7 @@ test('organiser limits refuse new photos and storage across their events, and th
   const page = await adminPage(alice);
   assert.match(page, /Photos: <strong>2 of 2<\/strong> used/);
   assert.match(page, /You’ve reached your limit/);
-  assert.match(page, /Photos are deleted automatically 1 day after they’re taken/);
+  assert.match(page, /Photos are deleted automatically 1 day after the last upload/);
   assert.match(page, /<th scope="row" role="rowheader"><span class="mobile-label" aria-hidden="true">Event<\/span>First<\/th>/);
 
   await stop();
@@ -961,7 +973,7 @@ test('replacement revokes only link devices and survives edits and restarts', as
   assert.equal((await setup(devices[0], change)).status, 401);
   const stale = await setup(b, change);
   assert.equal(stale.status, 409);
-  assert.equal((await stale.json()).stale, true);
+  assert.equal((await stale.json()).stale, 'event');
   assert.equal((await setup(a, { ...change, linkVersion: 'chosen' })).status, 400);
   assert.equal((await setup(a, change)).status, 200);
   const fresh = await linkToken(a);
@@ -1084,8 +1096,14 @@ test('uploaded artwork stays with its own event and is never stored by a browser
 });
 
 test('without Google sign-in the operator keeps cached previews and the booth link', async () => {
-  await start('art-operator', { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' });
+  await start('art-operator', { GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', RETENTION_DAYS: '1' });
   const operator = { Authorization: 'Bearer fixture-admin-token' };
+  const page = await adminPage(operator);
+  assert.match(page, /<a [^>]*href="\/booth\/login" target="_blank"/);
+  assert.match(page, /Deleted 1 day after the last upload</);
+  assert.match(page, /<form id="signOut" method="POST" action="\/admin\/logout">\s*<button [^>]*id="signOutButton"/);
+  const other = await setup(operator, { ...settings, action: 'edit', current: 'example', account: 'someone-else' });
+  assert.equal((await other.json()).stale, 'account');
   assert.equal((await setup(operator, { ...settings, art: 'own', action: 'edit', current: 'example' })).status, 200);
   const { name } = await (await putArt(operator, 'example', 'bg', png(1080, 1920))).json();
   const preview = await fetch(artUrl('example', name), { headers: operator });

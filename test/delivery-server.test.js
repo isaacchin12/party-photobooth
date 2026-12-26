@@ -621,7 +621,7 @@ test('new events isolate galleries, delivery keys and archives, and can be switc
   assert.equal(created.name, eventSettings.name);
   const stale = await saveEvent();
   assert.equal(stale.status, 409);
-  assert.equal((await stale.json()).stale, true);
+  assert.equal((await stale.json()).stale, 'event');
   assert.equal((await create(key)).status, 409);
   assert.equal((await put(id, 'replay.gif', 'late')).status, 401);
   assert.deepEqual(await wall(), []);

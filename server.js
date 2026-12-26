@@ -27,6 +27,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 8000;
 const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'output'));
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const SERVER_PAGES = new Map([
+  ['/', 'party.html'],
+  ['/party.html', 'party.html'],
+  ['/home.html', 'home.html'],
+  ['/join.html', 'join.html'],
+  ['/strip-preview.html', 'strip-preview.html'],
+]);
 
 // ============ Events ============
 // Each event's sessions live in DATA_DIR/<slug>/, so two parties' photos never
@@ -259,10 +266,12 @@ function rejectWrite(res, status, error, retryAfter) {
   sendJson(res, status, { error });
 }
 
-// Serves a path under public/, refusing to escape it. public/ holds only the
-// booth app itself — server.js, events/ and the data dir are never reachable.
+// Serves a SERVER_PAGES entry, or else a path under public/, refusing to escape
+// it, so server.js, events/ and the data dir are never reachable.
 async function serveStatic(req, res, urlPath) {
-  const rel = urlPath === '/' ? 'party.html' : urlPath.replace(/^\/+/, '');
+  const page = SERVER_PAGES.get(urlPath);
+  if (page) return sendFile(res, path.join(__dirname, 'server-pages', page));
+  const rel = urlPath.replace(/^\/+/, '');
   const resolved = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!resolved.startsWith(PUBLIC_DIR + path.sep)) return notFound(res); // path traversal guard
   return sendFile(res, resolved);
@@ -291,7 +300,7 @@ function guestPageHtml(id, status, current, deleteAt = null) {
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${current.name} — Your photos</title>
-${google ? '' : `<link rel="icon" href="/event/${escapeHtml(current.config.art?.icon || 'icon.png')}">`}
+  ${google || status.missing ? '' : `<link rel="icon" href="/event/${escapeHtml(current.config.art?.icon || 'icon.png')}">`}
 <link rel="stylesheet" href="/css/theme.css">
 <link rel="stylesheet" href="/css/guest.css">
 <style>:root { --accent: ${current.accent}; ${pageBackground} }</style>
@@ -301,11 +310,11 @@ ${google ? '' : `<link rel="icon" href="/event/${escapeHtml(current.config.art?.
 <main class="guest-wrap">
   <header class="guest-header">
     <p class="event-name">${current.name}</p>
-    ${google ? '' : '<a class="touch-link" href="/"><span aria-hidden="true">←</span> Back to booth</a>'}
+    ${google || status.missing ? '' : '<a class="touch-link" href="/"><span aria-hidden="true">←</span> Back to booth</a>'}
   </header>
   <div class="delivery-heading">
     <h1 id="deliveryTitle" aria-live="polite">${status.missing ? 'Photos unavailable.' : status.strip === 'ready' ? (status.gif === 'ready' ? 'Your photo strip and GIF are ready.' : 'Your photo strip is ready.') : 'Your photos are on their way.'}</h1>
-    <p id="deliveryStatus" role="status">${status.missing ? 'This photo link has expired or is no longer available.' : status.gif === 'pending' ? 'Your GIF will appear here when it finishes.' : status.gif === 'unavailable' ? 'A replay isn’t available for this session.' : ''}</p>
+    <p id="deliveryStatus" role="status">${status.missing ? 'Scan the photo QR again or ask the host to open your strip in Gallery.' : status.gif === 'pending' ? 'Your GIF will appear here when it finishes.' : status.gif === 'unavailable' ? 'A replay isn’t available for this session.' : ''}</p>
   </div>
   <div id="photoContent" ${status.missing ? 'hidden' : ''}>
   <div class="save-actions" aria-label="Save your photos">
@@ -315,7 +324,7 @@ ${google ? '' : `<link rel="icon" href="/event/${escapeHtml(current.config.art?.
   <p id="saveStatus" class="save-status" role="status"></p>
   <button id="checkAgain" class="ghost" hidden>Check again</button>
   <p class="save-hint">On iPhone, choose Save Image in the share sheet. You can also touch and hold the image.</p>
-  ${deleteAt ? `<p class="save-hint" id="deletionNotice">These photos are deleted from the booth server on ${deleteAt}, ${RETENTION_DAYS} day${RETENTION_DAYS === 1 ? '' : 's'} after they were taken. Save them to keep them.</p>` : ''}
+  ${deleteAt ? `<p class="save-hint" id="deletionNotice">These photos are deleted from the booth server on ${deleteAt}. Save them to keep them.</p>` : ''}
   <div class="fallback-links" id="fallbackLinks" hidden>
     <a class="touch-link" id="stripDownload" href="/s/${id}/strip.jpg" download hidden>Download strip directly</a>
     <a class="touch-link" id="gifDownload" href="/s/${id}/replay.gif" download hidden>Download GIF directly</a>
@@ -815,16 +824,14 @@ async function handleUpload(req, res, ev, id, filename) {
 }
 
 async function handleGuestPage(req, res, id) {
-  if (!SESSION_ID_RE.test(id)) return notFound(res);
-  const session = await findSession(id);
+  const session = SESSION_ID_RE.test(id) ? await findSession(id) : null;
   res.setHeader('Cache-Control', 'no-store');
-  // With Google organisers, an expired link may be anyone's: name no event and link to no booth.
-  const unknown = google ? { name: 'Photobooth', prefix: 'photobooth', config: {}, accent: '#ff2e93' } : party;
-  if (!session) return sendHtml(res, 404, guestPageHtml(id, { missing: true, strip: 'unavailable', gif: 'unavailable' }, unknown));
+  const anonymous = { name: 'Photobooth', prefix: 'photobooth', config: {}, accent: '#ff2e93' };
+  if (!session) return sendHtml(res, 404, guestPageHtml('', { missing: true, strip: 'unavailable', gif: 'unavailable' }, anonymous));
 
   const { ev, dir, mtimeMs } = session;
   const deleteAt = ev && RETENTION_MS ? deletionDate(mtimeMs) : null;
-  sendHtml(res, 200, guestPageHtml(id, await deliveryStatus(id, dir), ev || unknown, deleteAt));
+  sendHtml(res, 200, guestPageHtml(id, await deliveryStatus(id, dir), ev || (google ? anonymous : party), deleteAt));
 }
 
 async function handleGuestFile(req, res, id, filename) {
@@ -991,7 +998,7 @@ function wantsHtml(req) {
 
 function loginPageHtml(error, booth, googleError = false) {
   const title = google ? 'Party photobooth' : party.name;
-  const role = booth ? 'Booth sign-in' : 'Organiser sign-in';
+  const role = booth ? 'Sign in to the booth' : 'Organiser sign-in';
   const label = booth ? (google ? 'Booth code' : 'Booth token') : 'Admin token';
   const withGoogle = !booth && google;
   const tokenError = googleError ? '' : error;
@@ -1018,7 +1025,7 @@ function loginPageHtml(error, booth, googleError = false) {
   ${booth || ADMIN_TOKEN ? `<form method="POST" action="${booth ? '/booth/login' : '/admin/login'}">
     ${withGoogle ? '<h2>Server operator</h2>' : `<p class="event-name">${title}</p>
     <h1>${role}</h1>`}
-    <p id="signInPurpose">${booth ? (google ? 'Joining a party? Open your event link again. On a booth iPad, enter the booth code from the organiser page.' : 'Sign in to upload photos from this booth.') : 'Sign in to set up your event and download photos.'}</p>
+    <p id="signInPurpose">${booth ? (google ? 'Joining a party? Open the latest event invitation. Setting up a booth device? Enter the code from event setup.' : 'Sign in to upload photos from this booth.') : 'Sign in to set up your event and download photos.'}</p>
     <div class="token-field">
       <label for="token">${label}</label>
       <input id="token" type="password" name="token" ${withGoogle ? '' : 'autofocus '}required autocomplete="current-password"
@@ -1294,9 +1301,13 @@ async function handleEventSetup(req, res, organiser) {
   try { input = JSON.parse(body); }
   catch { return sendJson(res, 400, { error: 'Invalid settings.' }); }
   if (!input || typeof input.current !== 'string') return sendJson(res, 400, { error: 'Missing current event.' });
+  if (input.account !== undefined && input.account !== (organiser?.id ?? 'operator')) {
+    return sendJson(res, 409, { stale: 'account', error: 'The signed-in account changed. Reload this page.' });
+  }
+  delete input.account;
   if (organiser) return handleOrganiserSetup(res, organiser, input);
   if (input.action === 'replaceLink') return notFound(res);
-  if (input.current !== party.slug) return sendJson(res, 409, { stale: true, error: 'The active event changed. Reload this page.' });
+  if (input.current !== party.slug) return sendJson(res, 409, { stale: 'event', error: 'The active event changed. Reload this page.' });
   const registry = updateEvents(party.registry, input);
   if (!registry) return sendJson(res, 400, { error: 'Check the event details and colours.' });
   const busy = () => sendJson(res, 409, { error: 'The booth is busy. Try again in a moment.' });
@@ -1315,7 +1326,7 @@ async function handleEventSetup(req, res, organiser) {
 // An organiser's events all stay live; `active` only picks the one /admin shows.
 async function handleOrganiserSetup(res, organiser, input) {
   const { registry } = organiser;
-  if (input.current !== (registry.active ?? '')) return sendJson(res, 409, { stale: true, error: 'Your events changed. Reload this page.' });
+  if (input.current !== (registry.active ?? '')) return sendJson(res, 409, { stale: 'event', error: 'Your events changed. Reload this page.' });
   const next = (input.action === 'create' || registry.active) && updateEvents(registry, input);
   if (!next) return sendJson(res, 400, { error: 'Check the event details and colours.' });
   if (organiser.saving) return sendJson(res, 409, { error: 'Another change is saving. Try again in a moment.' });
@@ -1542,7 +1553,8 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
       <p id="previewStatus" class="dim" role="status">Drawing preview…</p>
     </aside>
     <div class="setup-form">
-    <form id="eventSetup" method="post" action="/admin/event" data-current="${escapeHtml(slug)}"${organiser ? ' data-organiser' : ''}>
+    <form id="eventSetup" method="post" action="/admin/event" data-current="${escapeHtml(slug)}"
+      data-account="${organiser?.id ?? 'operator'}"${organiser ? ' data-organiser' : ''}>
       <a class="touch-link template-link" id="ownArtLink" href="#ownArt">Designing your own strip? Get the ${W}&nbsp;×&nbsp;${H} template</a>
       <div class="setup-fields">
         <label>Event name<input name="name" type="text" value="${name}" required maxlength="60" pattern=".*\\S.*"></label>
@@ -1595,6 +1607,11 @@ function eventSetupHtml({ config, slug, settings, name, accent }, registry, orga
       </div>
     </form>
     <p id="setupStatus" role="status"></p>
+    <div class="setup-actions" id="setupReauth" hidden>
+      <a class="touch-link" href="/admin/login" target="_blank" rel="noopener">Sign in again in a new tab</a>
+      <button class="ghost" id="setupCheckSignIn" type="button">Check sign-in</button>
+      <button id="setupRetry" type="button" hidden>Retry</button>
+    </div>
     </div>
     </div>
     <script type="application/json" id="setupData">${previewData}</script>
@@ -1623,9 +1640,9 @@ async function usageHtml(organiser) {
       <label for="storageUsage">Storage: <strong>${formatBytes(bytes)} of ${formatBytes(ORGANISER_MAX_STORAGE_BYTES)}</strong> used</label>
       <meter id="storageUsage" min="0" max="${ORGANISER_MAX_STORAGE_BYTES}" value="${bytes}" high="${ORGANISER_MAX_STORAGE_BYTES * 0.9}" optimum="0"></meter>
     </div>
-    ${full ? '<p class="warning">You’ve reached your limit. If a photo can’t upload, the booth keeps it on the iPad so guests can still save it.</p>'
+    ${full ? '<p class="warning">You’ve reached your limit. If a photo can’t upload, the booth keeps it in this browser so guests can still save it.</p>'
       : near ? '<p class="warning">You’re approaching your photo or storage limit.</p>' : ''}
-    <p>${RETENTION_MS ? `Photos are deleted automatically ${RETENTION_DAYS} day${RETENTION_DAYS === 1 ? '' : 's'} after they’re taken, which frees up your limits. Download anything you want to keep before then.` : 'This server doesn’t delete photos automatically.'}</p>
+    <p>${RETENTION_MS ? `Photos are deleted automatically ${RETENTION_DAYS} day${RETENTION_DAYS === 1 ? '' : 's'} after the last upload. Download anything you want to keep before then.` : 'This server doesn’t delete photos automatically.'}</p>
     <p class="dim">Each guest session counts as one photo, including its strip and GIF. The limits cover all your events together.</p>
     ${rows.length ? `<table role="table" aria-labelledby="usageTitle">
       <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Event</th><th scope="col" role="columnheader">Photos</th><th scope="col" role="columnheader">Storage</th><th scope="col" role="columnheader">Next deletion</th></tr></thead>
@@ -1637,6 +1654,15 @@ async function usageHtml(organiser) {
 
 function eventAccess(ev) {
   return { slug: ev.slug, name: ev.config.name, link: `${BASE_URL}/e#${eventToken(ev)}`, code: boothCode(ev.slug) };
+}
+
+const boothLoginLink = () => `<a class="touch-link" id="boothLogin" href="/booth/login" target="_blank" rel="noopener">${escapeHtml(BASE_URL)}/booth/login</a>`;
+
+function operatorBoothHtml() {
+  return `<section class="session-summary" aria-labelledby="boothTitle">
+    <h2 id="boothTitle">Sign in to the booth</h2>
+    <p>On the booth device, open ${boothLoginLink()} and enter the booth token${google ? ' in the Booth code field' : ''}.</p>
+  </section>`;
 }
 
 function boothHtml(ev) {
@@ -1658,8 +1684,8 @@ function boothHtml(ev) {
     <div id="eventQr" role="img" aria-label="Scan to join ${name}"></div>
   </section>
   <section class="session-summary" aria-labelledby="boothTitle">
-    <h2 id="boothTitle">Booth sign-in</h2>
-    <p>On the booth iPad, open <strong>${escapeHtml(BASE_URL)}/booth/login</strong> and enter the booth code for <span id="boothName">${name}</span>:</p>
+    <h2 id="boothTitle">Sign in to the booth</h2>
+    <p>On the booth device, open ${boothLoginLink()} and enter the booth code for <span id="boothName">${name}</span>.</p>
     <p class="booth-code"><code id="boothCode">${code}</code></p>
     <p class="dim">Keep this code private. It also gives access to the gallery.</p>
   </section></div>`;
@@ -1725,13 +1751,17 @@ ${organiser ? '<script src="/vendor/qrcode.min.js" defer></script><script src="/
   <header>
     <div>
       <p class="event-name" id="eventName">${current ? current.name : 'Your events'}</p>
+      <p id="savedStatus" role="status"></p>
       ${organiser ? `<p class="dim">Signed in as ${escapeHtml(organiser.registry.email || 'a Google account')}</p>` : ''}
     </div>
-    <form method="POST" action="/admin/logout"><button class="ghost" type="submit">Sign out</button></form>
+    <form id="signOut" method="POST" action="/admin/logout">
+      <button class="ghost" id="signOutButton" type="submit" aria-describedby="signOutNote">Sign out of event setup</button>
+      <p class="dim" id="signOutNote" role="status">The booth stays signed in.</p>
+    </form>
   </header>
   ${meters?.urgent ? meters.html : ''}
-  ${organiser ? boothHtml(current) : ''}
-  ${eventSetupHtml(shown, organiser ? organiser.registry : party.registry, !!organiser)}
+  ${organiser ? boothHtml(current) : BOOTH_TOKEN ? operatorBoothHtml() : ''}
+  ${eventSetupHtml(shown, organiser ? organiser.registry : party.registry, organiser)}
   ${meters && !meters.urgent ? meters.html : ''}
   ${!organiser && google ? organisersHtml() : ''}
   <div id="eventRecords">
@@ -1746,7 +1776,7 @@ ${organiser ? '<script src="/vendor/qrcode.min.js" defer></script><script src="/
       <li>${sessions.length} session${sessions.length === 1 ? '' : 's'}</li>
       <li>${incomplete} incomplete</li>
       <li>${formatBytes(totalBytes)} on disk</li>
-      <li>${RETENTION_DAYS === 0 ? 'Retention off' : `Deleted after ${RETENTION_DAYS} days`}</li>
+      <li>${RETENTION_DAYS === 0 ? 'Retention off' : `Deleted ${RETENTION_DAYS} day${RETENTION_DAYS === 1 ? '' : 's'} after the last upload`}</li>
     </ul>
     ${sessions.length ? `<div class="archive-actions">
       <a class="button account-primary" href="/admin/archive.tar">Download all (.tar)</a>
@@ -1908,9 +1938,9 @@ const server = http.createServer({
       return await handleGuestFile(req, res, m[1], m[2]);
     }
 
-    m = p.match(/^\/s\/([^/]+)\/?$/);
+    m = p.match(/^\/s(?:\/([^/]*))?\/?$/);
     if (m && req.method === 'GET') {
-      return await handleGuestPage(req, res, m[1]);
+      return await handleGuestPage(req, res, m[1] ?? '');
     }
 
     if (p === '/admin' || p.startsWith('/admin/')) {
@@ -1943,6 +1973,12 @@ const server = http.createServer({
       }
 
       if (save) return await handleEventSetup(req, res, organiser);
+      if (p === '/admin/event' && req.method === 'GET') {
+        return sendJson(res, 200, {
+          account: organiser?.id ?? 'operator',
+          current: organiser ? organiser.registry.active ?? '' : party.slug,
+        });
+      }
       if (artWrite || artGet) {
         const slug = artWrite ? artWrite.slug : artGet[1];
         const ev = adminEvent(organiser, slug);

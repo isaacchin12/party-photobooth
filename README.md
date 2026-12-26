@@ -5,7 +5,7 @@ A browser photobooth for parties and events. Guests pick a 2-, 3-, or 4-photo st
 There are two ways to run it:
 
 - **Free on-device public mode** (`public/booth.html`). Plain static files with no server, database, or account. You customise the theme, text, and strip artwork in the browser, and guests save strips and GIFs on the booth device using download or the browser's share sheet (AirDrop or Save to Photos on iPad).
-- **Party mode** (`server.js` and `public/party.html`). An optional zero-dependency Node server for running your own event server with QR codes that let guests save files to their own phone over cellular, a live scrolling thumbnail wall, a Gallery tab, and an organiser page for event setup and bulk downloads. With [Google sign-in](#let-organisers-sign-in-with-google) turned on, anyone with a Google account can run their own events on the same server.
+- **Party mode** (`server.js` and `server-pages/party.html`). An optional zero-dependency Node server for running your own event server with QR codes that let guests save files to their own phone over cellular, a live scrolling thumbnail wall, a Gallery tab, and an organiser page for event setup and bulk downloads. With [Google sign-in](#let-organisers-sign-in-with-google) turned on, anyone with a Google account can run their own events on the same server.
 
 ## Try it
 
@@ -15,7 +15,7 @@ The fastest way to try the free on-device public mode is to serve `public/` loca
 python3 -m http.server 8080 -d public
 ```
 
-Open `http://localhost:8080` for the landing page. **Try the booth** (`booth.html?try`) needs no passcode, keeps nothing in the browser and loses its photos on reset, leave or reload unless you save them. It prints the **Plain white** design shown on the landing page, with large photos on white paper and the event name and date underneath. To run a party, open `http://localhost:8080/booth.html`. Allow camera access. Camera access requires `https://` or `localhost`, so opening `public/booth.html` directly from disk will not work.
+Open `http://localhost:8080` for the landing page. **Try the booth** (`booth.html?try`) needs no passcode, keeps nothing in the browser and loses its photos on reset, leave or reload unless you save them. It prints the **Plain white** design shown on the landing page, with large photos on white paper and the event name and date underneath. To run a party, open `http://localhost:8080/booth.html`, or choose **Host on this device** on the Try screen before taking photos or after tapping **Done**. Allow camera access. Camera access requires `https://` or `localhost`, so opening `public/booth.html` directly from disk will not work.
 
 1. Before handing the booth to guests, open it on the capture device and set a host passcode of at least six characters. Each browser needs its own setup before it can start a session.
 2. Pick a preset theme and edit the event details and strip layout. Under **Customise → Strip & Art → Strip art**, choose **Plain white**, a background and sticker pack, or **No pack** to use your saved artwork or paper tone. With **Plain white** selected, **Show date** still controls whether the date prints. Switch designs to edit text placement, captions, frames or custom artwork. For other designs, use **Customise → Theme & Text → Event text** to add a hashtag and choose where the event name, date and hashtag sit (top band, bottom band or over the photo) and how they align. **Classic** keeps the original title and footer date. Text placement does not apply to an uploaded foreground overlay, which carries its own title. Uploading a background or overlay also turns off the pack. Close **Customise** when you're ready for guests.
@@ -23,7 +23,7 @@ Open `http://localhost:8080` for the landing page. **Try the booth** (`booth.htm
 
 Choose **Strip resolution** under **Customise → Booth & Saved**. Standard saves a 1080 × 1920 px strip. High saves a 1440 × 2560 px strip. Print saves a 600 × 1800 px JPEG at 300 dpi for 2 × 6 inch paper. Print fits the full design on the paper and adds white margins as needed. Customise warns if the active camera feed is too small for the selected layout and resolution. GIF size has its own control.
 
-Everything saves locally in the browser, including recent sessions under **Booth & Saved**. Reopening **Customise**, viewing saved sessions, and removing them require unlocking the host panel. Change the passcode in **Booth & Saved**. Clear the site’s browser data only if you can discard its saved photos and settings. The passcode protects the booth interface. Use Guided Access and keep system-level access to the device with the host.
+Everything saves locally in the browser, including recent sessions under **Booth & Saved**. Reopening **Customise**, viewing saved sessions, and removing them require unlocking the host panel. **Remove** asks for a second tap. Change the passcode in **Booth & Saved**. Clear the site’s browser data only if you can discard its saved photos and settings. The passcode protects the booth interface. Use Guided Access and keep system-level access to the device with the host.
 
 In **Strip & Art → Custom artwork**, choose a JPEG, PNG or WebP background and a transparent PNG or WebP overlay. You can also drop each file onto its row. Both layers appear on the strip; GIF replays stay photo-shaped. If browser storage is unavailable, the art works until you reload. Use 1080 × 1920 px artwork to line up with the strip. Files up to 20 MB and 32 megapixels are accepted, and the booth resizes images whose longest edge exceeds 2048 px. Use **Replace** or **Remove** to change a layer.
 
@@ -119,7 +119,7 @@ Each uploaded file can be up to 20 MB. All designs and the fallback count toward
 
 Save changes and reload the booth. After creating or switching events, sign in again at `/booth/login`. Wait for uploads to finish before switching. Among the operator's events, only the active event's gallery, QR links and downloads are available. Use **Saved events** and **Switch event** to return to an earlier party.
 
-If setup offers a retry after an unconfirmed save, it keeps your draft and selected artwork. Reload `/admin` if setup says the selected event changed.
+**Sign out of event setup** asks for a second tap while you have unsaved changes. If you are signed out from another tab, your session expires or the account changes before you save, setup keeps your draft and selected artwork. Sign in to the same account and event in another tab, then select **Check sign-in** and **Retry**. If setup says a different event is open, reopen the original event first. When you were creating an event, check **Saved events** before you retry, because it may already exist.
 
 The server saves settings and the active selection in `DATA_DIR/.events/<EVENT>.json`. Each base folder has its own list of events. Uploaded artwork is saved in `DATA_DIR/<event-slug>/.art/`. Keep the settings file, the session directories and the artwork together when moving the booth. The original files under `events/` stay unchanged.
 
@@ -174,7 +174,7 @@ Share the entire URL, including the part after `#`. The browser removes that par
 
 **Replace link** invalidates the previous event link and QR code and signs out devices that used them. Once the page confirms the replacement, share the new link with guests. If the page cannot confirm the replacement, reload `/admin` to check the current link before sharing. Individual photo links and downloaded copies remain available. Uploads already authorised for a session can finish.
 
-For a dedicated iPad, enter the event’s 12-character booth code at `/booth/login`. The code gives the same event access and keeps working when the link changes. See [delivery recovery](#delivery-recovery-limits) if the booth asks you to sign in again.
+For a dedicated booth device, enter the event’s 12-character booth code at `/booth/login`. The code gives the same event access and keeps working when the link changes. See [delivery recovery](#delivery-recovery-limits) if the booth asks you to sign in again.
 
 #### Limits and deletion
 
@@ -312,18 +312,18 @@ Anyone holding `ADMIN_TOKEN` can change events and download every photo from the
 
 ### Usage on the night
 
-1. Sign in at `/booth/login` on the iPad and complete the [iPad setup checklist](#ipad-setup-checklist).
+1. Sign in at `/booth/login` on the booth device. On an iPad, also complete the [iPad setup checklist](#ipad-setup-checklist).
 2. A guest picks a strip style, taps **Take photos**, and poses for the photos. If the camera drops mid-countdown, the countdown pauses until the camera returns.
-3. The strip saves on the iPad and uploads immediately; its QR code appears while the GIF encodes in the background.
+3. The strip saves on the booth device and uploads immediately; its QR code appears while the GIF encodes in the background.
 4. When **Scan to save** appears, the guest scans the QR code with their phone camera and taps **Save strip** or **Save GIF** as each file becomes available. The phone can use cellular data.
 5. The result screen returns to the camera about 90 seconds after the QR code appears, or after an offline result saves locally. Tap **Done** to start the next session while background delivery finishes. Offline guests can find their photos in **Gallery** once the booth reconnects.
 6. Open **Photo delivery** in the header to retry pending jobs or save files locally. A local storage failure keeps the current result on screen until upload succeeds or someone confirms they saved the files.
 
 #### Delivery recovery limits
 
-Keep the booth open or return to it to resume uploads; iPad background execution is not guaranteed. Delivery recovery handles reloads after the app has loaded, not offline cold starts. Clearing website data can delete undelivered photos, and persistent browser storage is best effort. Completed GIF files survive reload, while raw replay frames do not, so reloading mid-encode keeps the strip and marks the replay unavailable. Jobs from another event stay local until the booth loads that event again.
+Keep the booth open or return to it to resume uploads; background execution is not guaranteed. Delivery recovery handles reloads after the app has loaded, not offline cold starts. Clearing website data can delete undelivered photos, and persistent browser storage is best effort. Completed GIF files survive reload, while raw replay frames do not, so reloading mid-encode keeps the strip and marks the replay unavailable. Jobs from another event stay local until the booth loads that event again.
 
-If the booth shows **Booth signed out**, guests open their event link again. On a booth iPad, open the notice and follow **Booth iPad sign-in**. On a shared server, reopening the homepage after sign-in expires shows instructions for joining a party. Open the original event’s current link or use its booth code or operator token to resume saved jobs. The booth lists only its current event’s pending files. For print files, see [print recovery in the browser](#from-the-browser).
+If the booth shows **Booth signed out**, guests open their event link again. On the booth device, open the notice and follow **Sign in to the booth**. On a shared server, reopening the homepage after sign-in expires shows instructions for joining a party. Open the original event’s current link or use its booth code or operator token to resume saved jobs. The booth lists only its current event’s pending files. For print files, see [print recovery in the browser](#from-the-browser).
 
 The guest phone page matches the event theme, places save controls above the strip, and polls for a late GIF for up to two minutes. **Check again** resumes polling. Native sharing prepares the file before the tap, and cancelling the share sheet does not trigger a fallback download.
 
@@ -350,14 +350,11 @@ party-photobooth/
 ├── server-artwork.js       # Organiser strip artwork: type and size checks, stored names
 ├── server-events.js        # Saved event settings: validation and storage
 ├── server-google.js        # Google sign-in for organisers (OpenID Connect, no dependencies)
+├── server-pages/           # Party, sign-in entry, invitation and setup preview pages
 ├── public/                 # Static booth app (only directory needed for static hosting)
 │   ├── index.html          # Landing page
 │   ├── booth.html          # Free on-device public booth (plain static files, no server needed)
-│   ├── party.html          # Party-mode booth (QR handoff + gallery)
-│   ├── home.html           # Served at / with Google sign-in when there is no booth sign-in
-│   ├── join.html           # Opens an event link and signs the device in
 │   ├── privacy.html        # Privacy policy for the author's deployments
-│   ├── strip-preview.html  # Off-screen strip renderer for the /admin preview and templates
 │   ├── art-packs/          # Shared SVG backgrounds and sticker overlays
 │   ├── css/
 │   │   ├── theme.css       # Shared fonts, colours and controls

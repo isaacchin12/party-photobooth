@@ -232,15 +232,12 @@ async function waitForCamera() {
 const CAMERA_ERRORS = {
   NotAllowedError: {
     title: 'Camera blocked',
-    body: 'On iPad: tap "aA" in the address bar → Website Settings → Camera → Allow. (Or Settings → Apps → Safari → Camera → Allow.) Then tap Retry camera.',
-  },
-  SecurityError: {
-    title: 'Camera blocked',
-    body: 'Camera permission was refused for this page. Allow it in the browser\'s site settings, then tap Retry camera.',
+    body: 'Allow camera access in your browser’s site settings, then choose Retry camera.',
+    ipadHelp: 'In Safari, open the page menu in the address bar, then choose Website Settings → Camera → Allow. Or go to Settings → Apps → Safari → Camera → Allow.',
   },
   NotFoundError: {
     title: 'No camera found',
-    body: 'This device has no usable camera. Check it isn\'t disabled in Screen Time → Content & Privacy Restrictions, then tap Retry camera.',
+    body: 'Check that your camera is connected and enabled, then choose Retry camera.',
   },
   OverconstrainedError: {
     title: 'No camera found',
@@ -248,13 +245,14 @@ const CAMERA_ERRORS = {
   },
   NotReadableError: {
     title: 'Camera busy',
-    body: 'Another app or tab is using the camera. Close it (swipe away FaceTime / Camera / other Safari tabs), then tap Retry camera.',
+    body: 'Close any other app or tab using the camera, then choose Retry camera.',
   },
   InsecureContext: {
     title: 'Camera needs https',
     body: 'Open the booth from its https:// address (or http://localhost for testing).',
   },
 };
+CAMERA_ERRORS.SecurityError = CAMERA_ERRORS.NotAllowedError;
 CAMERA_ERRORS.TrackStartError = CAMERA_ERRORS.NotReadableError;
 CAMERA_ERRORS.AbortError = CAMERA_ERRORS.NotReadableError;
 CAMERA_ERRORS.CameraTimeout = { title: 'Camera not sending video', body: 'The camera started but no picture arrived. Tap Retry camera; if it keeps happening, close other camera apps or reload the page.' };
@@ -266,12 +264,12 @@ function cameraFailed(err) {
     title: 'Camera unavailable',
     body: `${err?.name || 'Error'}${err?.message ? `: ${err.message}` : ''}. Tap Retry camera.`,
   };
-  showCameraMessage({ title: info.title, body: info.body, retry: true });
+  showCameraMessage({ ...info, retry: true });
   statusText.textContent = 'Camera unavailable';
   return false;
 }
 
-function showCameraMessage({ spinner = false, title, body = '', retry = false }) {
+function showCameraMessage({ spinner = false, title, body = '', retry = false, ipadHelp }) {
   loadingState.replaceChildren();
   if (spinner) {
     const s = document.createElement('div');
@@ -298,6 +296,16 @@ function showCameraMessage({ spinner = false, title, body = '', retry = false })
     btn.textContent = 'Retry camera';
     btn.addEventListener('click', () => startCamera('retry'));
     loadingState.appendChild(btn);
+  }
+  if (ipadHelp) {
+    const help = document.createElement('details');
+    help.className = 'camera-msg-body';
+    const summary = document.createElement('summary');
+    summary.textContent = 'iPad help';
+    const instructions = document.createElement('p');
+    instructions.textContent = ipadHelp;
+    help.append(summary, instructions);
+    loadingState.appendChild(help);
   }
   loadingState.style.display = 'flex';
 }

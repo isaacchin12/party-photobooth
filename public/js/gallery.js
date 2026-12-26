@@ -90,7 +90,7 @@ async function refreshGallery() {
       const { items, retentionDays } = await response.json();
       galleryRetention.hidden = !retentionDays;
       galleryRetention.textContent = retentionDays
-        ? `Photos are deleted from the booth server ${retentionDays} day${retentionDays === 1 ? '' : 's'} after they’re taken.` : '';
+        ? `Photos are deleted from the booth server ${retentionDays} day${retentionDays === 1 ? '' : 's'} after the last upload.` : '';
       // Keep the viewer's order and QR stable if opened during this request.
       if (galleryViewer.open) gallery.deferredItems = items;
       else renderGallery(items);

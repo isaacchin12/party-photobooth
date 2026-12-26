@@ -78,6 +78,10 @@
           <button id="resetBtn" class="ghost">Reset</button>
           <button id="startBtn">Take photos</button>
         </div>
+        <div id="captureRejoin" class="capture-rejoin" hidden>
+          <strong>Rejoin to get a photo QR</strong>
+          <p>Ask the host to <a href="/booth/login" target="_blank" rel="noopener">sign in to the booth in a new tab</a>, or open the event invitation if you have one. You can still take photos and save them here.</p>
+        </div>
       </div>
     </section>
 
@@ -225,7 +229,7 @@
 <dialog id="deliveryQueueDialog" class="delivery-dialog" aria-labelledby="deliveryQueueTitle">
   <div class="delivery-dialog-head"><h2 id="deliveryQueueTitle">Photo delivery</h2><button id="deliveryQueueClose" class="ghost">Close</button></div>
   <p id="deliveryQueueStatus" role="status"></p>
-  <a class="button" id="boothSignInLink" href="/booth/login" hidden>Booth iPad sign-in</a>
+  <a class="button" id="boothSignInLink" href="/booth/login" target="_blank" rel="noopener" hidden>Sign in to the booth</a>
   <button class="ghost" id="deliveryRetryBtn">Retry delivery</button>
   <div id="deliveryQueueList"></div>
 </dialog>
