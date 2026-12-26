@@ -6,6 +6,7 @@ const deliveryQueueBtn = document.getElementById('deliveryQueueBtn');
 const deliveryQueueDialog = document.getElementById('deliveryQueueDialog');
 const deliveryQueueList = document.getElementById('deliveryQueueList');
 const boothSignInLink = document.getElementById('boothSignInLink');
+const captureRejoin = document.getElementById('captureRejoin');
 const savedLocallyBtn = document.getElementById('savedLocallyBtn');
 
 function showBoothSignIn() {
@@ -76,6 +77,7 @@ function renderDeliveryQueue() {
   deliveryQueueBtn.hidden = !needsSignIn && !jobs.length && !deliveryOutbox.storageError;
   deliveryQueueBtn.textContent = needsSignIn ? 'Booth signed out' : jobs.length ? `${jobs.length} delivery pending` : 'Photo storage unavailable';
   boothSignInLink.hidden = !needsSignIn;
+  if (captureRejoin) captureRejoin.hidden = !needsSignIn;
   let status = deliveryOutbox.storageError
     ? 'Local storage is unavailable. Keep this page open until your photos upload.'
     : needsSignIn ? 'Open your event link again, or sign in on the booth device.'

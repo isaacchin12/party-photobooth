@@ -8,13 +8,22 @@
   const newEvent = document.getElementById('newEvent');
   const switchEvent = document.getElementById('switchEvent');
   const status = document.getElementById('setupStatus');
+  const savedStatus = document.getElementById('savedStatus');
+  const reauth = document.getElementById('setupReauth');
+  const checkSignIn = document.getElementById('setupCheckSignIn');
+  const retry = document.getElementById('setupRetry');
   const heading = document.getElementById('eventName');
+  const boothLogin = document.getElementById('boothLogin');
+  if (boothLogin?.textContent?.startsWith('/')) boothLogin.textContent = boothLogin.href;
   const reloadAdvice = 'Reload to check the current event.';
   const styles = document.getElementById('colourStyles');
   const swatches = document.getElementById('accentChoices');
   const hint = document.getElementById('setupHint');
   let draft;
   let locked = false;
+  let retrySave;
+  let pendingAction;
+  let savedSettings;
   const { base, baseSlug, artwork: savedArtwork, maxDesigns, size } = JSON.parse(document.getElementById('setupData').textContent);
   const previewImage = document.getElementById('previewImage');
   const previewLayouts = document.getElementById('previewLayouts');
@@ -172,7 +181,8 @@
   }
 
   function clearStatus() {
-    if (!locked && !heading.hidden) status.textContent = '';
+    savedStatus.textContent = '';
+    if (!locked && document.title !== 'Admin') status.textContent = '';
   }
 
   function forgetChoices() {
@@ -358,7 +368,7 @@
   async function saveArtwork(slug) {
     for (const [key, { sizeId, id }] of removedDesigns) {
       const response = await fetch(`/admin/artwork/${slug}/${sizeId}/${id}`, { method: 'DELETE' });
-      if (!response.ok) throw new Error((await response.json()).error);
+      if (!response.ok) throw Object.assign(new Error((await response.json()).error), { status: response.status });
       const pair = savedDesign(sizeId, id);
       releaseCopy(slug, pair?.bg);
       releaseCopy(slug, pair?.fg);
@@ -389,7 +399,7 @@
       const response = await fetch(route, choice
         ? { method: 'PUT', headers: { 'Content-Type': choice.blob.type }, body: choice.blob }
         : { method: 'DELETE' });
-      if (!response.ok) throw new Error((await response.json()).error);
+      if (!response.ok) throw Object.assign(new Error((await response.json()).error), { status: response.status });
       releaseCopy(slug, savedFile(sizeId, role, design));
       setSavedFile(sizeId, role, design, (await response.json()).name);
       URL.revokeObjectURL(choice?.url);
@@ -598,13 +608,16 @@
   }
 
   newEvent.addEventListener('click', () => {
+    if (locked) return;
+    // An unconfirmed create leaves the old event hidden, so ask the server which one is open.
+    if (draft && document.title !== 'New event') return location.replace('/admin');
     const creating = !draft;
     if (switchEvent) switchEvent.hidden = creating;
     document.getElementById('setupTitle').textContent = creating ? 'New event' : 'Event setup';
     newEvent.textContent = creating ? 'Cancel' : 'New event';
     form.querySelector('button[type="submit"]').textContent = creating ? 'Create event' : 'Save changes';
     if (creating) {
-      draft = formSettings();
+      draft = { settings: formSettings(), restore: hideEvent('New event') };
       forgetChoices();
       art.value = 'paper';
       theme.value = 'dark';
@@ -613,11 +626,13 @@
       const now = new Date();
       date.value = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
       useStyle(PublicBooth.PRESETS[0]);
+      draft.blank = snapshot();
       name.focus();
     } else {
-      const { showName: printed, ...fields } = draft;
+      const { showName: printed, ...fields } = draft.settings;
       for (const [key, value] of Object.entries(fields)) form.elements[key].value = value;
       setPrintName(printed);
+      draft.restore();
       draft = null;
       forgetChoices();
       preview();
@@ -627,7 +642,20 @@
   const access = 'organiser' in form.dataset ? document.getElementById('eventAccess') : null;
   const linkStatus = access && document.getElementById('linkStatus');
   const replaceLink = access && document.getElementById('replaceLink');
+  const records = document.getElementById('eventRecords');
   const recordsEvent = form.dataset.current;
+
+  function hideEvent(title) {
+    const previousTitle = document.title;
+    const panels = [heading, records, access].filter(Boolean);
+    const visibility = panels.map(panel => panel.hidden);
+    for (const panel of panels) panel.hidden = true;
+    document.title = title;
+    return () => {
+      document.title = previousTitle;
+      panels.forEach((panel, i) => { panel.hidden = visibility[i]; });
+    };
+  }
 
   function showSavedEvent({ slug, name, link, code }) {
     form.dataset.current = slug;
@@ -644,6 +672,65 @@
     access.hidden = false;
   }
 
+  const createdWarning = 'Your new event may already have been created. Before creating it again, check whether it is the one now open in the other tab, or is listed under Saved events.';
+  const eventChanged = (action) => `A different event is now open. ${action === 'create'
+    ? createdWarning : 'These changes weren’t saved to it.'}`;
+
+  function requireSignIn(data, restoreEvent, message = 'Your changes haven’t been saved.') {
+    status.className = 'warning';
+    status.textContent = message;
+    reauth.hidden = false;
+    retry.hidden = true;
+    pendingAction = data.action;
+    retrySave = () => {
+      if (['edit', 'create'].includes(data.action)) {
+        if (!form.reportValidity()) return;
+        Object.assign(data, formSettings());
+      }
+      reauth.hidden = true;
+      retrySave = undefined;
+      locked = false;
+      restoreEvent();
+      return save(data);
+    };
+    reauth.scrollIntoView({ block: 'nearest' });
+  }
+
+  checkSignIn.addEventListener('click', async () => {
+    retry.hidden = true;
+    checkSignIn.disabled = true;
+    try {
+      const response = await fetch(form.action);
+      if (response.status === 401) {
+        status.textContent = 'Sign in again in the other tab, then check here.';
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const { account, current } = await response.json();
+      if (account !== form.dataset.account) {
+        status.textContent = 'To retry, sign in with the original account and open the same event in the other tab.';
+        return;
+      }
+      if (current !== form.dataset.current) {
+        const lead = pendingAction !== 'create' ? ' To retry,'
+          : form.dataset.current ? ' If it isn’t in either place,' : '';
+        status.textContent = eventChanged(pendingAction) + (lead && `${lead} open the original event in the other tab, then check here.`);
+        return;
+      }
+      status.textContent = pendingAction === 'create' && current
+        ? 'You’re signed in. Check Saved events before you retry, so the event isn’t created twice.'
+        : 'You’re signed in. You can retry now.';
+      retry.hidden = false;
+    } catch {
+      status.textContent = 'Couldn’t check sign-in. Try again.';
+    } finally {
+      checkSignIn.disabled = false;
+    }
+  });
+  retry.addEventListener('click', () => {
+    if (!retry.hidden) return retrySave?.();
+  });
+
   async function save(data) {
     if (locked) return;
     const { action } = data;
@@ -651,22 +738,20 @@
     if (!replacing && Object.keys(reading).length) {
       status.className = 'warning';
       status.textContent = 'Still reading your image. Try again in a moment.';
-      if (heading.hidden) status.textContent += ` ${reloadAdvice}`;
+      if (document.title === 'Admin') status.textContent += ` ${reloadAdvice}`;
       return;
     }
     data.current = form.dataset.current;
+    data.account = form.dataset.account;
+    const sent = snapshot();
     locked = true;
-    const controls = document.querySelectorAll('.event-setup button, .event-setup input[type="file"]');
+    savedStatus.textContent = '';
+    const controls = [...document.querySelectorAll('.event-setup button, .event-setup input[type="file"]')]
+      .filter(control => control !== checkSignIn && control !== retry);
     controls.forEach(control => { control.disabled = true; });
-    const records = document.getElementById('eventRecords');
-    const previousTitle = document.title;
-    const visibility = new Map();
-    for (const panel of [heading, records, access].filter(Boolean)) {
-      visibility.set(panel, panel.hidden);
-      panel.hidden = true;
-    }
-    document.title = 'Admin';
-    const reloadHint = visibility.get(heading) ? ` ${reloadAdvice}` : '';
+    const reloadHint = document.title === 'Admin' ? ` ${reloadAdvice}` : '';
+    const unconfirmedCreate = action === 'create' && reloadHint ? createdWarning : undefined;
+    const restoreEvent = hideEvent('Admin');
 
     function report(message, warning = false) {
       status.className = warning ? 'warning' : '';
@@ -691,16 +776,15 @@
         return;
       }
       if (response.status === 401) {
-        location.assign('/admin/login');
+        requireSignIn(data, restoreEvent, unconfirmedCreate);
         return;
       }
       if (!response.ok) {
         if (result.stale) {
-          report(result.error, true);
+          requireSignIn(data, restoreEvent, result.stale === 'event' ? eventChanged(action) : unconfirmedCreate);
           return;
         }
-        document.title = previousTitle;
-        for (const [panel, hidden] of visibility) panel.hidden = hidden;
+        restoreEvent();
         locked = false;
         if (replacing) {
           status.textContent = '';
@@ -713,6 +797,7 @@
       }
       if (action === 'create' || action === 'edit') {
         if (action === 'create') saved = {};
+        savedSettings = sent;
         try { await saveArtwork(result.slug); }
         catch (err) {
           if (action === 'create') {
@@ -726,6 +811,10 @@
           }
           showSavedEvent(result);
           showArtwork();
+          if (err.status === 401) {
+            requireSignIn({ action: 'edit' }, hideEvent('Admin'), 'Changes saved, but the remaining artwork hasn’t uploaded.');
+            return;
+          }
           preview();
           status.className = 'warning';
           hint.hidden = true;
@@ -748,6 +837,33 @@
     }
   }
 
+  const snapshot = () => JSON.stringify(formSettings());
+
+  function hasUnsavedChanges() {
+    const edited = draft
+      ? snapshot() !== draft.blank || JSON.stringify(draft.settings) !== savedSettings
+      : snapshot() !== savedSettings;
+    return edited || removedDesigns.size > 0 || Object.keys(reading).length > 0
+      || Object.values(chosen).some((choice) => choice !== undefined);
+  }
+
+  const signOutButton = document.getElementById('signOutButton');
+  const signOutNote = document.getElementById('signOutNote');
+  let signOutTimer = null;
+  document.getElementById('signOut').addEventListener('submit', (event) => {
+    if (signOutTimer !== null || !hasUnsavedChanges()) return;
+    event.preventDefault();
+    const label = signOutButton.textContent;
+    const note = signOutNote.textContent;
+    signOutButton.textContent = 'Tap again to sign out';
+    signOutNote.textContent = 'Your changes aren’t saved. The booth stays signed in.';
+    signOutTimer = setTimeout(() => {
+      signOutTimer = null;
+      signOutButton.textContent = label;
+      signOutNote.textContent = note;
+    }, 4000);
+  });
+
   // Runs before the form's listener, so the redraw sees the new choice.
   showName.addEventListener('input', () => { printName = showName.checked; });
   // File inputs have their own handler, which redraws once the image is read.
@@ -765,6 +881,7 @@
     return save({ action: 'replaceLink' });
   });
   preview();
+  savedSettings = snapshot();
   // A Google organiser with no events yet can only create one.
   if (!form.dataset.current) {
     newEvent.click();
@@ -775,8 +892,8 @@
     hint.hidden = true;
     // An organiser's events are all live; switching only changes this page.
     if (done === 'replaceLink' && linkStatus) linkStatus.textContent = 'Link replaced. Share the new link or QR code.';
-    else status.textContent = done === 'edit' ? 'Changes saved. Reload the booth to apply them.'
-      : !('organiser' in form.dataset) ? 'Event is live. Sign in again on the booth device to start taking photos.'
+    else if (done === 'edit') savedStatus.textContent = 'Changes saved. Reload the booth to apply them.';
+    else status.textContent = !('organiser' in form.dataset) ? 'Event is live. Sign in again on the booth device to start taking photos.'
       : done === 'switch' ? 'Showing this event. Booths already signed in keep running.'
       : 'Event created. Share the event link or QR code with your guests.';
     history.replaceState(null, '', '/admin');

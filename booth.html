@@ -91,6 +91,10 @@
           <button id="resetBtn" class="ghost" type="button">Reset</button>
           <button id="startBtn" type="button">Take photos</button>
         </div>
+        <p id="tryHostEntry" class="try-host-entry" hidden>
+          <a class="touch-link" href="booth.html">Host on this device</a>
+          <span>No account. Set a passcode, add your own design and keep up to 30 sessions in this browser.</span>
+        </p>
       </div>
     </section>
 
@@ -133,6 +137,7 @@
     <input type="password" id="hostPasscodeConfirm" autocomplete="new-password" maxlength="128" hidden disabled>
     <p id="hostAuthMessage" role="status"></p>
     <div class="host-auth-actions">
+      <a id="hostAuthTry" class="touch-link" href="booth.html?try" hidden>Back to Try</a>
       <button id="hostAuthCancel" class="ghost" type="button">Cancel</button>
       <button id="hostAuthSubmit" type="submit">Unlock</button>
     </div>

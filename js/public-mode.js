@@ -611,6 +611,7 @@
   const directDownloadRow = document.getElementById('directDownloadRow');
   const directStripBtn = document.getElementById('directStripBtn');
   const directGifBtn = document.getElementById('directGifBtn');
+  const tryHostEntry = document.getElementById('tryHostEntry');
 
   // ============ Shared hooks expected by capture.js / camera.js ============
   window.setSessionFocus = function setSessionFocus(on) {
@@ -632,6 +633,7 @@
       || document.body.classList.contains('in-session')
       || handoffSection.classList.contains('visible');
     customiseBtn.disabled = busy;
+    tryHostEntry.hidden = !tryMode || busy || state.photos.length > 0;
   };
 
   // ============ Config persistence & live application ============
@@ -1277,9 +1279,14 @@
     hostPasscodeConfirm.disabled = !choose;
     hostConfirmLabel.hidden = !choose;
     hostAuthCancel.hidden = mode === 'setup';
+    document.getElementById('hostAuthTry').hidden = mode !== 'setup';
     hostAuthSubmit.disabled = false;
     hostAuthSubmit.textContent = choose ? 'Save passcode' : 'Unlock';
-    document.getElementById('hostPasscodeHint').hidden = !choose;
+    const passcodeHint = document.getElementById('hostPasscodeHint');
+    passcodeHint.hidden = !choose;
+    passcodeHint.textContent = mode === 'setup'
+      ? 'This protects your settings and saved photos in this browser. Use at least six characters.'
+      : 'Use at least six characters.';
     if (choose) hostPasscode.setAttribute('aria-describedby', 'hostPasscodeHint');
     else hostPasscode.removeAttribute('aria-describedby');
     hostAuthMessage.textContent = '';
@@ -1528,9 +1535,26 @@
       removeBtn.type = 'button';
       removeBtn.className = 'ghost btn-sm btn-danger-text';
       removeBtn.textContent = 'Remove';
-      removeBtn.setAttribute('aria-label', `Remove session from ${heading.textContent}`);
+      const files = item.gifBlob ? 'strip and GIF' : 'strip';
+      const removeLabel = `Remove ${files} from ${heading.textContent}`;
+      removeBtn.setAttribute('aria-label', removeLabel);
+      let removeTimer = null;
+      function resetRemoveConfirmation() {
+        clearTimeout(removeTimer);
+        removeTimer = null;
+        removeBtn.textContent = 'Remove';
+        removeBtn.setAttribute('aria-label', removeLabel);
+      }
       removeBtn.addEventListener('click', async () => {
         if (!hostHasAccess()) return;
+        if (removeTimer === null) {
+          removeBtn.textContent = `Tap again to remove ${files}`;
+          removeBtn.setAttribute('aria-label', `Tap again to ${removeLabel.toLowerCase()}`);
+          removeTimer = setTimeout(resetRemoveConfirmation, 4000);
+          return;
+        }
+        resetRemoveConfirmation();
+        removeBtn.disabled = true;
         await store.deleteSession(item.id);
         await renderSavedSessions();
       });

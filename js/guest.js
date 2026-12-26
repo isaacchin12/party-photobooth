@@ -117,7 +117,7 @@
       if (response.status === 404 || response.status === 410) {
         missing = true;
         title.textContent = 'Photos unavailable.';
-        status.textContent = 'This photo link has expired or is no longer available.';
+        status.textContent = 'Scan the photo QR again or ask the host to open your strip in Gallery.';
         return;
       }
       if (!response.ok) throw new Error('Status request failed');

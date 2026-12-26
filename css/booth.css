@@ -124,7 +124,7 @@ body {
 
 .public-studio { grid-template-columns: minmax(0, 1fr) var(--preview-w); }
 .in-session .studio { grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-.in-session .wall, .in-session .strip-col, .in-session .controls { display: none; }
+.in-session .wall, .in-session .strip-col, .in-session .controls, .in-session .capture-rejoin { display: none; }
 
 .camera-wrap { view-transition-name: booth-camera; }
 ::view-transition-group(*) { animation-duration: 220ms; }
@@ -327,6 +327,8 @@ body {
 .dot.filled { background-size: cover; background-position: center; }
 
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.capture-rejoin { flex-basis: 100%; padding: 4px 0; font-size: 0.875rem; }
+.capture-rejoin a { text-decoration: underline; }
 #startBtn:not(:disabled), .save-primary:not(:disabled) {
   background: var(--accent, var(--action-bg));
   border-color: var(--accent, var(--action-bg));

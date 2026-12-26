@@ -30,6 +30,17 @@
 
 .public-date { color: var(--muted); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
 
+.try-host-entry {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.try-host-entry span { flex: 1 1 220px; }
+
 /* Try mode: no host controls, and a way back. */
 html:not([data-try]) .try-only, html[data-try] .host-trigger { display: none; }
 html[data-try] .public-brand { cursor: auto; }
