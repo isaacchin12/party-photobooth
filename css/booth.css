@@ -592,6 +592,7 @@ body {
 }
 
 .strip-footer-text {
+  color: var(--strip-caption-ink, inherit);
   font-weight: 600;
   font-size: 3.1cqw;
   letter-spacing: 0.02em;
@@ -599,6 +600,7 @@ body {
 }
 
 .strip-footer-date {
+  color: var(--strip-date-ink, inherit);
   font-family: 'JetBrains Mono', monospace;
   font-size: 2.35cqw;
   letter-spacing: 0.12em;

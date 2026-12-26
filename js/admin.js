@@ -538,7 +538,9 @@
   }
 
   function formSettings() {
-    return { ...Object.fromEntries(new FormData(form)), paperColor: paperColor.value, showName: printName };
+    // FormData skips disabled fields; adding these two last keeps the order the sign-out check compares.
+    const { showName: _box, paperColor: _paper, ...fields } = Object.fromEntries(new FormData(form));
+    return { ...fields, paperColor: paperColor.value, showName: printName };
   }
 
   function setPrintName(value) {

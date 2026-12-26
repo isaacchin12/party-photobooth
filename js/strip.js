@@ -147,14 +147,17 @@ async function drawStripBackground(ctx, style, bgUrl, useScrim) {
 }
 
 const STRIP_NAME_FONT = '700 40px "Space Grotesk", sans-serif';
+const STRIP_CAPTION_FONT = '600 30px "Space Grotesk", sans-serif';
+const STRIP_DATE_FONT = '500 18px "JetBrains Mono", monospace';
 const LINEAR_CHANNEL = Array.from({ length: 256 }, (_, value) => {
   const channel = value / 255;
   return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
 });
 
-function lightHeaderInk(ctx, ink, name, width, baseline) {
-  ctx.font = STRIP_NAME_FONT;
-  const { width: advance, actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent } = ctx.measureText(name);
+// White when `ink` would be hard to read on what is already drawn behind `text`.
+function lightInk(ctx, ink, text, font, width, baseline) {
+  ctx.font = font;
+  const { width: advance, actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent } = ctx.measureText(text);
   if (ascent + descent <= 0 || !advance) return;
   const halfWidth = Math.min(advance, width * 0.92) / 2;
   // Pixel reads use backing-store coordinates, including the print margins.
@@ -175,14 +178,31 @@ function lightHeaderInk(ctx, ink, name, width, baseline) {
   if (contrast < 3 && 1.05 / (backdrop + 0.05) > contrast) return '#ffffff';
 }
 
+function canAdjustInk(style) {
+  return style.art?.autoNameColor === true && !style.art.preset && state.bgDataUrl;
+}
+
 function canAdjustHeader(style, eventText) {
-  return style.art?.autoNameColor === true && !style.art.preset && state.bgDataUrl && !state.fgDataUrl
-    && !eventText && stripShowsName() && inputTitle.value.trim();
+  return canAdjustInk(style) && !state.fgDataUrl && !eventText && stripShowsName() && inputTitle.value.trim();
+}
+
+// The caption and date, each judged against the backdrop at its own position.
+function stripFooterLines(ctx, style) {
+  const L = style.layout;
+  const top = L.HEADER_H + (L.PHOTO_H * L.ROWS) + (L.PHOTO_GAP * (L.ROWS - 1));
+  const ink = L.footerTextColor || (state.bgDataUrl || state.fgDataUrl ? '#ffffff' : accentColor.value);
+  return [
+    { text: inputFooter.value, font: STRIP_CAPTION_FONT, y: top + (L.captionY ?? 210) },
+    { text: stripDate.textContent, font: STRIP_DATE_FONT, y: top + (L.dateY ?? 260) },
+  ].map((line) => {
+    const light = canAdjustInk(style) ? lightInk(ctx, ink, line.text, line.font, L.W, line.y) : undefined;
+    return { ...line, light, fill: light || ink };
+  });
 }
 
 async function drawStrip(style, scale) {
   const L = style.layout;
-  const { W, H, PHOTO_H, PHOTO_GAP, HEADER_H } = L;
+  const { W, H } = L;
   const accent = accentColor.value;
   const hasBg = !!state.bgDataUrl;
   const hasFg = !!state.fgDataUrl;
@@ -228,22 +248,22 @@ async function drawStrip(style, scale) {
   }
 
   // ---- Footer text ----
-  const footerTop = HEADER_H + (PHOTO_H * L.ROWS) + (PHOTO_GAP * (L.ROWS - 1));
-  const footerColor = (hasBg || hasFg) ? (L.footerTextColor || '#ffffff') : (L.footerTextColor || accent);
+  // Both lines are judged before either is drawn, so neither samples the other.
+  const [caption, date] = stripFooterLines(stripCtx, style);
   if (hasBg || hasFg) {
     stripCtx.shadowColor = 'rgba(0,0,0,0.35)';
     stripCtx.shadowBlur = 10 * scale;
   }
 
-  stripCtx.fillStyle = footerColor;
-  stripCtx.font = '600 30px "Space Grotesk", sans-serif';
-  stripCtx.fillText(inputFooter.value, W / 2, footerTop + (L.captionY ?? 210));
+  stripCtx.fillStyle = caption.fill;
+  stripCtx.font = caption.font;
+  stripCtx.fillText(caption.text, W / 2, caption.y);
 
   if (!eventText) {
-    stripCtx.font = '500 18px "JetBrains Mono", monospace';
-    stripCtx.fillStyle = footerColor;
+    stripCtx.font = date.font;
+    stripCtx.fillStyle = date.fill;
     stripCtx.globalAlpha = 0.85;
-    stripCtx.fillText(stripDate.textContent, W / 2, footerTop + (L.dateY ?? 260));
+    stripCtx.fillText(date.text, W / 2, date.y);
     stripCtx.globalAlpha = 1;
   }
   stripCtx.shadowBlur = 0;
@@ -271,8 +291,8 @@ async function drawStripHeader(ctx, L, eventText, adjustInk) {
   const name = inputTitle.value.toUpperCase();
   const maxWidth = W * 0.92;
   const ink = L.headerTextColor || accentColor.value;
-  const lightInk = adjustInk ? lightHeaderInk(ctx, ink, name, W, hy + 38 + 32) : undefined;
-  const headerColor = lightInk || ink;
+  const light = adjustInk ? lightInk(ctx, ink, name, STRIP_NAME_FONT, W, hy + 38 + 32) : undefined;
+  const headerColor = light || ink;
   ctx.fillStyle = headerColor;
   ctx.font = '700 22px "JetBrains Mono", monospace';
   ctx.fillText(inputTag.value.toUpperCase(), W / 2, hy + 18, W * 0.92);
@@ -289,33 +309,51 @@ async function drawStripHeader(ctx, L, eventText, adjustInk) {
   ctx.globalAlpha = 0.78;
   ctx.fillText(inputSubtitle.value, W / 2, hy + 14);
   ctx.globalAlpha = 1;
-  return lightInk;
+  return light;
 }
 
-let previewHeaderVersion = 0;
+let previewInkVersion = 0;
 
-async function syncStripHeaderInk(preview, style, eventText) {
-  const version = ++previewHeaderVersion;
+async function syncStripInk(preview, style, eventText) {
+  const version = ++previewInkVersion;
   const root = document.documentElement.style;
   const configured = style.layout.headerTextColor || '';
-  if (!canAdjustHeader(style, eventText) || !preview.querySelector('.strip-header')) {
-    root.setProperty('--strip-header-text', configured);
-    return;
-  }
+  const setFooter = ([caption, date] = []) => {
+    root.setProperty('--strip-caption-ink', caption?.light || '');
+    root.setProperty('--strip-date-ink', date?.light || '');
+  };
+  const header = canAdjustHeader(style, eventText) && preview.querySelector('.strip-header');
+  const footer = canAdjustInk(style) && preview.querySelector('.strip-footer');
+  if (!header) root.setProperty('--strip-header-text', configured);
+  if (!footer) setFooter();
+  if (!header && !footer) return;
 
   const canvas = document.createElement('canvas');
   canvas.width = style.layout.W;
-  canvas.height = style.layout.HEADER_H;
+  canvas.height = style.layout.H;
   const ctx = canvas.getContext('2d');
   ctx.textAlign = 'center';
   try {
     await drawStripBackground(ctx, style, state.bgDataUrl, bgScrimToggle.checked);
-    if (version !== previewHeaderVersion) return;
-    const ink = await drawStripHeader(ctx, style.layout, eventText, true);
-    if (version === previewHeaderVersion) root.setProperty('--strip-header-text', ink || configured);
+    if (version !== previewInkVersion) return;
+    if (header) {
+      const ink = await drawStripHeader(ctx, style.layout, eventText, true);
+      if (version !== previewInkVersion) return;
+      root.setProperty('--strip-header-text', ink || configured);
+    }
+    if (footer) {
+      if (state.fgDataUrl) {
+        const fg = await loadImage(state.fgDataUrl);
+        if (version !== previewInkVersion) return;
+        ctx.drawImage(fg, 0, 0, style.layout.W, style.layout.H);
+      }
+      setFooter(stripFooterLines(ctx, style));
+    }
   } catch {
     // Keep the configured ink if the live preview cannot read the artwork.
-    if (version === previewHeaderVersion) root.setProperty('--strip-header-text', configured);
+    if (version !== previewInkVersion) return;
+    root.setProperty('--strip-header-text', configured);
+    setFooter();
   }
 }
 
