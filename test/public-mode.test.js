@@ -1586,6 +1586,28 @@ test('an overlay locks the name switch off without changing the saved choice', a
   assert.equal(byId('showNameNote').textContent, 'help');
 });
 
+test('an overlay locking the name switch is not an unsaved change', async () => {
+  const { admin, context, byId, fields, renderer, settle } = await adminFixture();
+  // Like the browser's FormData, leave out a disabled or unticked box.
+  context.FormData = class {
+    *[Symbol.iterator]() {
+      // The form's own order: the switch sits before the accent.
+      for (const key of ['name', 'date', 'theme', 'showName', 'accent', 'art', 'paperColor', 'frame']) {
+        const field = fields[key];
+        if (key !== 'showName') yield [key, field.value];
+        else if (field.checked && !field.disabled) yield [key, 'on'];
+      }
+    }
+  };
+  renderer.contentWindow.renderStripPreview = async () => ({ jpg: {}, styleId: 'a', overlayHasName: true, styles: [{ id: 'a' }] });
+  vm.runInContext(admin, context);
+  await settle();
+  assert.equal(fields.showName.disabled, true);
+  let asked = false;
+  await byId('signOut').dispatch('submit', { preventDefault() { asked = true; } });
+  assert.equal(asked, false);
+});
+
 test('the setup preview downloads each saved image once and again only after it is replaced', async () => {
   const { admin, context, form, input, settle, edit, downloads, drawn, revoked } = await adminFixture();
   vm.runInContext(admin, context);

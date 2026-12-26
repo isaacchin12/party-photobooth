@@ -37,7 +37,7 @@ function harness(text, fgDataUrl = 'foreground', preset, pixels = []) {
     getTransform: () => ({ a: 1, d: 1, e: 0, f: 0 }),
     getImageData(x, y, width, height) {
       samples.push({ x, y, width, height });
-      return { width, height, data: pixels };
+      return { width, height, data: typeof pixels === 'function' ? pixels(y) : pixels };
     },
   };
   const rootStyle = {};
@@ -77,7 +77,7 @@ function harness(text, fgDataUrl = 'foreground', preset, pixels = []) {
   return { context, draws, samples, canvas, rootStyle, captureFrame() { context.startFrameRecording(); frame(); } };
 }
 
-test('uploaded art only changes the named header when its backdrop is dark', async () => {
+test('uploaded art only changes the named header and footer when their backdrop is dark', async () => {
   const dark = [20, 24, 32, 255];
   const light = [252, 244, 235, 255];
   for (const [pixels, autoNameColor, showName, expected] of [
@@ -94,8 +94,8 @@ test('uploaded art only changes the named header when its backdrop is dark', asy
     await context.drawStrip({ layout, art: { autoNameColor, paperUnderlay: true } }, 1);
     assert.equal(draws.find(({ value }) => value === 'Welcome').fill, expected);
     assert.equal(draws.find(({ value }) => value === 'MAYA’S 30TH')?.fill, showName ? expected : undefined);
-    assert.equal(samples.length, autoNameColor && showName ? 1 : 0);
-    if (samples.length) assert.ok(samples[0].y > 90 && samples[0].width < layout.W / 2);
+    assert.equal(samples.length, autoNameColor ? (showName ? 3 : 2) : 0);
+    if (samples.length === 3) assert.ok(samples[0].y > 90 && samples[0].width < layout.W / 2);
   }
 });
 
@@ -128,12 +128,12 @@ test('the live preview shows the adjusted ink and restores the configured ink', 
   context.state.bgDataUrl = 'background';
   const preview = { querySelector: () => true };
   const style = { layout: { ...layout, headerTextColor: '#222222' }, art: { autoNameColor: true } };
-  await context.syncStripHeaderInk(preview, style, null);
+  await context.syncStripInk(preview, style, null);
   assert.equal(rootStyle['--strip-header-text'], '#ffffff');
-  const refresh = context.syncStripHeaderInk(preview, style, null);
+  const refresh = context.syncStripInk(preview, style, null);
   assert.equal(rootStyle['--strip-header-text'], '#ffffff');
   await refresh;
-  await context.syncStripHeaderInk(preview, { ...style, art: {} }, null);
+  await context.syncStripInk(preview, { ...style, art: {} }, null);
   assert.equal(rootStyle['--strip-header-text'], '#222222');
 });
 
@@ -142,6 +142,32 @@ test('the on-device booth adjusts the name only when the text tone is automatic'
     const host = PublicBooth.normalizeConfig({ accent: '#111111', stripTextTone, artPackId: '' });
     const [style] = PublicBooth.buildEventConfig(host, { bg: 'background' }).styles;
     assert.equal(await nameInk(style, host.accent, darkBackdrop), expected);
+  }
+});
+
+test('the date and caption each turn light only on their own dark backdrop', async () => {
+  const dark = [20, 24, 32, 255];
+  const light = [252, 244, 235, 255];
+  const footer = { ...layout, captionY: 40, dateY: 200, headerTextColor: '#000000', footerTextColor: '#000000' };
+  const captionTop = 1550;
+  for (const fg of [null, 'overlay']) {
+    for (const [pixels, caption, date] of [
+      [dark, '#ffffff', '#ffffff'],
+      [light, '#000000', '#000000'],
+      [(y) => (y < captionTop + 100 ? dark : light), '#ffffff', '#000000'],
+      [(y) => (y < captionTop + 100 ? light : dark), '#000000', '#ffffff'],
+    ]) {
+      const { context, draws, rootStyle } = harness(undefined, fg, undefined, pixels);
+      context.state.bgDataUrl = 'background';
+      const style = { layout: footer, art: { autoNameColor: true, paperUnderlay: true } };
+      await context.drawStrip(style, 1);
+      assert.equal(draws.find(({ value }) => value === 'Take one home').fill, caption);
+      assert.equal(draws.find(({ value }) => value === '20 · 12 · 2026').fill, date);
+
+      await context.syncStripInk({ querySelector: () => true }, style, null);
+      assert.equal(rootStyle['--strip-caption-ink'], caption === '#ffffff' ? caption : '');
+      assert.equal(rootStyle['--strip-date-ink'], date === '#ffffff' ? date : '');
+    }
   }
 });
 

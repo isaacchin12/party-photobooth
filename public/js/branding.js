@@ -410,7 +410,7 @@ function syncPreview() {
   stripDate.style.visibility = eventText ? 'hidden' : '';
   if (STYLE) {
     syncEventTextPreview(stripPreview, STYLE.layout, eventText);
-    void syncStripHeaderInk(stripPreview, STYLE, eventText);
+    void syncStripInk(stripPreview, STYLE, eventText);
   }
   window.onBoothPreviewSync?.();
 }
