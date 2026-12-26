@@ -269,6 +269,7 @@
       scrimTone: colors.scrimTone,
       paperColor: cfg.paperColor,
       paperUnderlay: Boolean(artUrls.bg) && !pack?.bg,
+      autoNameColor: cfg.stripTextTone === 'auto',
     };
     const chosen = cfg.allowGuestStyleSwitch
       ? PUBLIC_STYLES

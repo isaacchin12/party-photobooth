@@ -67,7 +67,7 @@ export function eventConfig(base, baseSlug, settings) {
     const single = !config.styles?.length ? sizeDesigns(artwork?.sizes?.default) : [];
     const allBg = single.length ? (single[0].bg ?? undefined) : artwork?.bg;
     const allFg = single.length ? (single[0].fg ?? undefined) : artwork?.fg;
-    Object.assign(config.art, { bg: allBg, fg: allFg, bgZoom: 1, scrim: false, paperUnderlay: true });
+    Object.assign(config.art, { bg: allBg, fg: allFg, bgZoom: 1, scrim: false, paperUnderlay: true, autoNameColor: true });
     if (single.length > 1) config.designs = single;
     if (config.styles?.length && artwork?.sizes) {
       for (const style of config.styles) {
